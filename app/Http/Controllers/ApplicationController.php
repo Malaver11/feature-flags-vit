@@ -1,0 +1,301 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Application;
+use App\Models\ApplicationToken;
+use App\Models\Environment;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use Inertia\Inertia;
+use Inertia\Response;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use ZipArchive;
+
+/**
+ * Página "Aplicaciones": los sistemas conectados al portal.
+ *
+ * Un Admin o Developer crea la aplicación y el portal le genera un token, que se
+ * pone en el .env del sistema junto con el paquete flags-portal/client. La
+ * aplicación queda pendiente y no recibe flags hasta que un Admin la aprueba.
+ *
+ * Cada token es de un ambiente (ver ApplicationToken): el de desarrollo va en el
+ * .env de las máquinas de desarrollo, el de producción en el servidor de producción.
+ */
+class ApplicationController extends Controller
+{
+    /**
+     * GET /applications
+     */
+    public function index(Request $request): Response
+    {
+        Gate::authorize('viewAny', Application::class);
+
+        $user = $request->user();
+        $environments = Environment::orderBy('sort_order')->get();
+
+        $applications = Application::with('approvedBy:id,name', 'tokens')
+            ->withCount('features')
+            ->orderByRaw("status = 'pending' desc") // las pendientes primero
+            ->orderBy('name')
+            ->get()
+            ->map(fn (Application $app) => [
+                'key' => $app->key,
+                'name' => $app->name,
+                'status' => $app->status,
+                'roles' => array_values($app->roles()),
+                'declared_flags' => count($app->declaredFlagKeys()),
+                'features_count' => $app->features_count,
+                'approved_by' => $app->approvedBy?->name,
+                'approved_at' => $app->approved_at?->format('Y-m-d H:i'),
+                'last_seen_at' => $app->last_seen_at?->diffForHumans(),
+                'can_approve' => $user->can('approve', $app),
+                'can_delete' => $user->can('delete', $app),
+                // Un token por ambiente: si existe, cuándo se usó y si se puede generar.
+                'tokens' => $environments->map(function (Environment $environment) use ($app, $user) {
+                    $token = $app->tokens->firstWhere('environment_id', $environment->id);
+
+                    return [
+                        'environment' => $environment->key,
+                        'name' => $environment->name,
+                        'exists' => $token !== null,
+                        'last_used_at' => $token?->last_used_at?->diffForHumans(),
+                        'can_issue' => $user->can('issueToken', [$app, $environment]),
+                    ];
+                })->values(),
+            ]);
+
+        return Inertia::render('applications/Index', [
+            'applications' => $applications,
+            'canCreate' => $user->can('create', Application::class),
+            // Ambientes para los que quien crea la aplicación puede pedir su primer token.
+            'environments' => $environments
+                ->filter(fn (Environment $environment) => $user->can('issueToken', [new Application, $environment]))
+                ->map(fn (Environment $environment) => ['key' => $environment->key, 'name' => $environment->name])
+                ->values(),
+            // Para las instrucciones de conexión.
+            'portalUrl' => config('app.url'),
+        ]);
+    }
+
+    /**
+     * POST /applications
+     * Crea la aplicación (pendiente) y muestra el token de un ambiente UNA sola vez.
+     * Por defecto, desarrollo: los de los demás ambientes se generan después.
+     */
+    public function store(Request $request): RedirectResponse
+    {
+        Gate::authorize('create', Application::class);
+
+        // Si no se indica la key, se saca del nombre: "Almacén Central" -> "almacen-central".
+        $request->merge(['key' => $request->input('key') ?: Str::slug((string) $request->input('name'))]);
+
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:100'],
+            'key' => ['required', 'string', 'max:50', 'regex:/^[a-z0-9-]+$/', Rule::unique('applications', 'key')],
+            'environment' => ['nullable', 'string', Rule::exists('environments', 'key')],
+        ], [
+            'key.unique' => 'Ya existe una aplicación con esa key.',
+            'key.regex' => 'La key solo admite minúsculas, números y guiones.',
+        ]);
+
+        $environment = Environment::where('key', $data['environment'] ?? 'development')->firstOrFail();
+        $application = new Application(['key' => $data['key'], 'name' => $data['name']]);
+        Gate::authorize('issueToken', [$application, $environment]);
+
+        $application->save();
+        $token = $application->issueToken($environment, $request->user());
+
+        return $this->showToken($application, $environment, $token, "\"{$application->name}\" creada.");
+    }
+
+    /**
+     * POST /applications/{application}/token  (environment=production)
+     * Genera el token de un ambiente. Si ya tenía uno, el anterior deja de valer;
+     * los de los otros ambientes y la aprobación no cambian.
+     */
+    public function issueToken(Request $request, Application $application): RedirectResponse
+    {
+        $data = $request->validate([
+            'environment' => ['required', 'string', Rule::exists('environments', 'key')],
+        ]);
+        $environment = Environment::where('key', $data['environment'])->firstOrFail();
+
+        Gate::authorize('issueToken', [$application, $environment]);
+
+        $replaced = $application->tokens()->where('environment_id', $environment->id)->exists();
+        $token = $application->issueToken($environment, $request->user());
+
+        return $this->showToken($application, $environment, $token, $replaced
+            ? "Token nuevo de {$environment->name}: el anterior ya no funciona."
+            : "Token de {$environment->name} generado.");
+    }
+
+    /**
+     * POST /applications/{application}/package
+     * Zip con todo lo necesario para conectar el sistema, con la URL y el token ya puestos:
+     * - type=laravel: el paquete cliente, INSTALAR.md y flags.env.
+     * - type=php (PHP sin framework): un solo flags.php, que se carga con una línea, e INSTALAR.md.
+     *
+     * El token lo envía el navegador (lo acaba de mostrar el diálogo): el portal no lo
+     * guarda, solo comprueba que corresponde a esta aplicación.
+     */
+    public function package(Request $request, Application $application): BinaryFileResponse
+    {
+        Gate::authorize('create', Application::class);
+
+        $data = $request->validate([
+            'token' => ['required', 'string', 'max:100'],
+            'type' => ['nullable', Rule::in(['laravel', 'php'])],
+        ]);
+        $token = (string) $data['token'];
+        $applicationToken = ApplicationToken::findByToken($token);
+
+        if (! $applicationToken || $applicationToken->application_id !== $application->id) {
+            throw ValidationException::withMessages(['token' => 'El token no corresponde a esta aplicación.']);
+        }
+        $environment = $applicationToken->environment;
+
+        $source = realpath((string) config('flags.client_package_path'));
+        abort_unless($source && is_file($source.'/composer.json'), 500, 'No se encuentra el paquete cliente (FLAGS_CLIENT_PATH).');
+
+        $zipPath = tempnam(sys_get_temp_dir(), 'flags-');
+        $zip = new ZipArchive;
+        $zip->open($zipPath, ZipArchive::OVERWRITE);
+
+        if (($data['type'] ?? 'laravel') === 'php') {
+            $this->addStandaloneClient($zip, $source, $application, $environment, $token);
+        } else {
+            $this->addLaravelPackage($zip, $source, $application, $environment, $token);
+        }
+        $zip->close();
+
+        return response()->download($zipPath, "conexion-{$application->key}.zip")->deleteFileAfterSend();
+    }
+
+    /**
+     * POST /applications/{application}/approve
+     * Desde ahora recibe sus flags; se crean los que declaró y aún no existían.
+     */
+    public function approve(Request $request, Application $application): RedirectResponse
+    {
+        Gate::authorize('approve', $application);
+
+        $application->approve($request->user());
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => "\"{$application->name}\" aprobada."]);
+
+        return back();
+    }
+
+    /**
+     * POST /applications/{application}/revoke
+     * Deja de recibir flags (usa sus valores por defecto). Sus flags se conservan.
+     */
+    public function revoke(Application $application): RedirectResponse
+    {
+        Gate::authorize('revoke', $application);
+
+        $application->revoke();
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => "\"{$application->name}\" ya no recibe flags."]);
+
+        return back();
+    }
+
+    /**
+     * DELETE /applications/{application}
+     * Ver Application::remove(): si tiene historial se conserva oculta.
+     */
+    public function destroy(Application $application): RedirectResponse
+    {
+        Gate::authorize('delete', $application);
+
+        $name = $application->name;
+        $message = $application->remove()
+            ? "\"{$name}\" eliminada."
+            : "\"{$name}\" eliminada. Su historial se conserva.";
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => $message]);
+
+        return back();
+    }
+
+    private function addLaravelPackage(ZipArchive $zip, string $source, Application $application, Environment $environment, string $token): void
+    {
+        $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($source, RecursiveDirectoryIterator::SKIP_DOTS));
+        foreach ($files as $file) {
+            $relative = substr($file->getPathname(), strlen($source) + 1);
+            if (! preg_match('#^(vendor|node_modules|\.git|standalone)(/|$)|^composer\.lock$#', $relative)) {
+                $zip->addFile($file->getPathname(), 'flags-client/'.$relative);
+            }
+        }
+
+        $env = 'FLAGS_URL='.config('app.url')."\nFLAGS_TOKEN={$token}\n".self::environmentHint($environment);
+        $zip->addFromString('flags.env', $env);
+        $zip->addFromString('INSTALAR.md', view('applications.install', [
+            'application' => $application,
+            'environment' => $environment,
+            'env' => $env,
+        ])->render());
+    }
+
+    /**
+     * standalone/flags.php del paquete con la URL, el token y su ambiente en su configuración.
+     */
+    private function addStandaloneClient(ZipArchive $zip, string $source, Application $application, Environment $environment, string $token): void
+    {
+        $template = @file_get_contents($source.'/standalone/flags.php');
+        abort_if($template === false, 500, 'No se encuentra standalone/flags.php en el paquete cliente.');
+
+        $zip->addFromString('flags.php', strtr($template, [
+            "'__FLAGS_URL__'" => var_export((string) config('app.url'), true),
+            "'__FLAGS_TOKEN__'" => var_export($token, true),
+            "'environment' => 'development'," => "'environment' => ".var_export($environment->key, true).',',
+        ]));
+        $zip->addFromString('INSTALAR.md', view('applications.install-php', [
+            'application' => $application,
+            'environment' => $environment,
+            'url' => config('app.url'),
+        ])->render());
+    }
+
+    /**
+     * El token viaja como dato "flash": solo existe en la respuesta siguiente y
+     * no queda guardado en ningún sitio (en la base solo está su hash).
+     */
+    private function showToken(Application $application, Environment $environment, string $token, string $message): RedirectResponse
+    {
+        Inertia::flash('toast', ['type' => 'success', 'message' => $message]);
+        Inertia::flash('newToken', [
+            'name' => $application->name,
+            'key' => $application->key,
+            'environment' => $environment->key,
+            'environment_name' => $environment->name,
+            'token' => $token,
+            'hint' => self::environmentHint($environment),
+        ]);
+
+        return back();
+    }
+
+    /**
+     * Líneas para el .env que explican de qué ambiente es el token. El paquete deduce
+     * el ambiente de APP_ENV (production -> production, staging -> staging, el resto
+     * -> development) y el portal rechaza la consulta si no coincide con el del token.
+     */
+    private static function environmentHint(Environment $environment): string
+    {
+        $appEnv = $environment->key === 'development' ? 'local' : $environment->key;
+
+        return "# Token de {$environment->name}: solo sirve en un sistema con APP_ENV={$appEnv}.\n"
+            ."# Si este servidor usa otro APP_ENV, descomenta la línea siguiente:\n"
+            ."# FLAGS_ENVIRONMENT={$environment->key}\n";
+    }
+}
