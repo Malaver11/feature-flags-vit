@@ -1,0 +1,706 @@
+<script setup lang="ts">
+import { Head, router, useForm, usePage } from '@inertiajs/vue3';
+import {
+    Check,
+    Copy,
+    Download,
+    KeyRound,
+    Plus,
+    Trash2,
+    Unplug,
+} from '@lucide/vue';
+import { computed, ref, watch } from 'vue';
+import { toast } from 'vue-sonner';
+import ApplicationController from '@/actions/App/Http/Controllers/ApplicationController';
+import Heading from '@/components/Heading.vue';
+import InputError from '@/components/InputError.vue';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { xsrfToken } from '@/lib/jsonRequest';
+import { index as applicationsIndex } from '@/routes/applications';
+
+// ---- Tipos de los datos que manda ApplicationController@index ----
+type Application = {
+    key: string;
+    name: string;
+    status: 'pending' | 'approved';
+    roles: string[]; // nombres legibles: ['Admin', 'Vendedor']
+    declared_flags: number; // flags que la aplicación ha informado
+    features_count: number; // flags que ya existen en el portal
+    approved_by: string | null;
+    approved_at: string | null;
+    last_seen_at: string | null; // "hace 2 minutos"
+    can_approve: boolean; // lo calcula la Policy (solo Admin)
+    can_delete: boolean;
+    tokens: AppToken[]; // uno por ambiente
+};
+
+// El token de un ambiente: con el de desarrollo no se leen los flags de producción.
+type AppToken = {
+    environment: string; // 'development'
+    name: string; // 'Desarrollo'
+    exists: boolean;
+    last_used_at: string | null; // "hace 2 minutos"
+    can_issue: boolean; // Developer: desarrollo y pruebas, si aún no hay; Admin: todos
+};
+
+// Token recién generado: llega una sola vez como dato "flash".
+type NewToken = {
+    name: string;
+    key: string;
+    environment: string;
+    environment_name: string;
+    token: string;
+    hint: string; // líneas para el .env que explican su ambiente
+};
+
+const props = defineProps<{
+    applications: Application[];
+    canCreate: boolean; // Admin o Developer
+    environments: { key: string; name: string }[]; // los que puede elegir al crear
+    portalUrl: string;
+}>();
+
+defineOptions({
+    layout: {
+        breadcrumbs: [{ title: 'Aplicaciones', href: applicationsIndex() }],
+    },
+});
+
+// ---------------- Nueva aplicación ----------------
+
+const creating = ref(false);
+const form = useForm({ name: '', key: '', environment: 'development' });
+
+function openCreate() {
+    form.reset();
+    form.clearErrors();
+    creating.value = true;
+}
+
+function create() {
+    form.post(ApplicationController.store.url(), {
+        preserveScroll: true,
+        onSuccess: () => (creating.value = false),
+    });
+}
+
+// ---------------- Token (se muestra una sola vez) ----------------
+
+const page = usePage();
+const newToken = ref<NewToken | null>(null);
+
+// Cuando el servidor manda un token nuevo, abrimos el diálogo.
+watch(
+    () => (page.flash as { newToken?: NewToken }).newToken,
+    (token) => {
+        if (token) {
+            newToken.value = token;
+        }
+    },
+    { immediate: true },
+);
+
+const tokenOpen = computed({
+    get: () => newToken.value !== null,
+    set: (open: boolean) => {
+        if (!open) {
+            newToken.value = null;
+        }
+    },
+});
+
+// En qué está hecho el sistema que se conecta: cambia el zip y los pasos.
+type SystemType = 'laravel' | 'php';
+
+const systemTypes: { value: SystemType; label: string }[] = [
+    { value: 'laravel', label: 'Laravel' },
+    { value: 'php', label: 'PHP sin framework' },
+];
+
+const systemType = ref<SystemType>('laravel');
+
+const phpRequireLine = "require_once __DIR__ . '/flags.php';";
+const phpPrependCommand =
+    'php -d auto_prepend_file=$PWD/flags.php -S localhost:8080';
+
+const envSnippet = computed(() =>
+    newToken.value
+        ? `FLAGS_URL=${props.portalUrl}\nFLAGS_TOKEN=${newToken.value.token}\n${newToken.value.hint}`
+        : '',
+);
+
+async function copy(text: string) {
+    try {
+        await navigator.clipboard.writeText(text);
+        toast.success('Copiado.');
+    } catch {
+        toast.error('No se pudo copiar: selecciónalo y cópialo a mano.');
+    }
+}
+
+// Zip con el paquete, INSTALAR.md y flags.env (con el token). El token lo
+// mandamos nosotros: el portal no lo guarda, solo comprueba que es el correcto.
+const downloading = ref(false);
+
+async function downloadPackage() {
+    if (!newToken.value) {
+        return;
+    }
+
+    downloading.value = true;
+
+    try {
+        const response = await fetch(
+            ApplicationController.package.url(newToken.value.key),
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-XSRF-TOKEN': xsrfToken(),
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({
+                    token: newToken.value.token,
+                    type: systemType.value,
+                }),
+            },
+        );
+
+        if (!response.ok) {
+            toast.error('No se pudo generar la descarga.');
+
+            return;
+        }
+
+        // Descarga el archivo sin salir de la página.
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `conexion-${newToken.value.key}.zip`;
+        link.click();
+        URL.revokeObjectURL(url);
+    } finally {
+        downloading.value = false;
+    }
+}
+
+// ---------------- Acciones del Admin ----------------
+
+function approve(app: Application) {
+    router.post(ApplicationController.approve.url(app.key), undefined, {
+        preserveScroll: true,
+    });
+}
+
+function revoke(app: Application) {
+    if (
+        confirm(
+            `¿Desconectar "${app.name}"? Dejará de recibir flags y usará sus valores por defecto hasta que la vuelvas a aprobar.`,
+        )
+    ) {
+        router.post(ApplicationController.revoke.url(app.key), undefined, {
+            preserveScroll: true,
+        });
+    }
+}
+
+// Borrar no se puede deshacer: se pide escribir el nombre para confirmar.
+function destroy(app: Application) {
+    const typed = prompt(
+        `Vas a eliminar "${app.name}": dejará de recibir flags y su token dejará de funcionar. ` +
+            'Si tiene historial, este se conserva.\n\nEscribe el nombre de la aplicación para confirmar:',
+    );
+
+    if (typed === null) {
+        return;
+    }
+
+    if (typed.trim() !== app.name) {
+        toast.error('El nombre no coincide: no se eliminó nada.');
+
+        return;
+    }
+
+    router.delete(ApplicationController.destroy.url(app.key), {
+        preserveScroll: true,
+    });
+}
+
+// Genera el token de un ambiente. Si ya había uno, el anterior deja de funcionar.
+function issueToken(app: Application, token: AppToken) {
+    if (
+        token.exists &&
+        !confirm(
+            `¿Generar un token nuevo de ${token.name} para "${app.name}"? El actual deja de funcionar al momento: habrá que cambiarlo en el .env de ese ambiente. Los de los otros ambientes no cambian.`,
+        )
+    ) {
+        return;
+    }
+
+    router.post(
+        ApplicationController.issueToken.url(app.key),
+        { environment: token.environment },
+        { preserveScroll: true },
+    );
+}
+</script>
+
+<template>
+    <Head title="Aplicaciones" />
+
+    <div class="flex flex-col gap-6 p-4">
+        <div class="flex flex-wrap items-start justify-between gap-4">
+            <Heading
+                title="Aplicaciones"
+                description="Sistemas conectados al portal. Cada uno usa su propio token y recibe sus flags cuando un Admin lo aprueba."
+            />
+            <Button v-if="canCreate" @click="openCreate">
+                <Plus /> Nueva aplicación
+            </Button>
+        </div>
+
+        <div class="overflow-x-auto rounded-xl border">
+            <table class="w-full text-sm">
+                <thead class="bg-muted/50 text-left">
+                    <tr>
+                        <th class="p-3 font-medium">Aplicación</th>
+                        <th class="p-3 font-medium">Estado</th>
+                        <th class="p-3 font-medium">Flags</th>
+                        <th class="p-3 font-medium">Roles</th>
+                        <th class="p-3 font-medium">Tokens</th>
+                        <th class="p-3 font-medium">Última conexión</th>
+                        <th class="p-3"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr
+                        v-for="app in applications"
+                        :key="app.key"
+                        class="border-t align-top"
+                    >
+                        <td class="p-3">
+                            <div class="font-medium">{{ app.name }}</div>
+                            <code class="text-xs text-muted-foreground">{{
+                                app.key
+                            }}</code>
+                        </td>
+                        <td class="p-3">
+                            <Badge
+                                :variant="
+                                    app.status === 'approved'
+                                        ? 'default'
+                                        : 'secondary'
+                                "
+                            >
+                                {{
+                                    app.status === 'approved'
+                                        ? 'Aprobada'
+                                        : 'Pendiente'
+                                }}
+                            </Badge>
+                            <p
+                                v-if="app.approved_by"
+                                class="mt-1 text-xs text-muted-foreground"
+                            >
+                                por {{ app.approved_by }} ·
+                                {{ app.approved_at }}
+                            </p>
+                        </td>
+                        <td class="p-3">
+                            <template v-if="app.status === 'approved'">
+                                {{ app.features_count }}
+                            </template>
+                            <span v-else class="text-muted-foreground">
+                                {{ app.declared_flags }} detectados
+                            </span>
+                        </td>
+                        <td class="p-3">
+                            {{ app.roles.join(', ') || '—' }}
+                        </td>
+                        <td class="p-3">
+                            <ul class="grid gap-1">
+                                <li
+                                    v-for="token in app.tokens"
+                                    :key="token.environment"
+                                    class="flex flex-wrap items-center gap-2"
+                                >
+                                    <span class="w-20 shrink-0">{{
+                                        token.name
+                                    }}</span>
+                                    <span
+                                        class="text-xs text-muted-foreground"
+                                        >{{
+                                            !token.exists
+                                                ? 'sin token'
+                                                : token.last_used_at
+                                                  ? `usado ${token.last_used_at}`
+                                                  : 'sin usar'
+                                        }}</span
+                                    >
+                                    <Button
+                                        v-if="token.can_issue"
+                                        size="sm"
+                                        variant="ghost"
+                                        class="h-6 px-2 text-xs"
+                                        @click="issueToken(app, token)"
+                                    >
+                                        <KeyRound />
+                                        {{ token.exists ? 'Nuevo' : 'Generar' }}
+                                    </Button>
+                                </li>
+                            </ul>
+                        </td>
+                        <td class="p-3 text-muted-foreground">
+                            {{ app.last_seen_at ?? 'Nunca' }}
+                        </td>
+                        <td class="p-3">
+                            <div class="flex flex-wrap justify-end gap-2">
+                                <template v-if="app.can_approve">
+                                    <Button
+                                        v-if="app.status === 'pending'"
+                                        size="sm"
+                                        @click="approve(app)"
+                                    >
+                                        <Check /> Aprobar
+                                    </Button>
+                                    <Button
+                                        v-else
+                                        size="sm"
+                                        variant="outline"
+                                        @click="revoke(app)"
+                                    >
+                                        <Unplug /> Desconectar
+                                    </Button>
+                                </template>
+                                <Button
+                                    v-if="app.can_delete"
+                                    size="sm"
+                                    variant="ghost"
+                                    class="text-destructive"
+                                    @click="destroy(app)"
+                                >
+                                    <Trash2 /> Eliminar
+                                </Button>
+                            </div>
+                        </td>
+                    </tr>
+                    <tr v-if="applications.length === 0">
+                        <td
+                            colspan="7"
+                            class="p-8 text-center text-muted-foreground"
+                        >
+                            Todavía no hay aplicaciones.
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <section class="rounded-xl border p-4">
+            <Heading
+                variant="small"
+                title="Cómo se conecta un sistema"
+                description="Funciona con cualquier proyecto Laravel 12 o 13 (PHP 8.3+), sin cambiar su código."
+            />
+            <ol class="mt-3 list-decimal space-y-1 pl-5 text-sm">
+                <li>
+                    Un Admin o Developer pulsa <strong>Nueva aplicación</strong>
+                    y copia el token (solo se muestra una vez). Cada token es de
+                    <strong>un ambiente</strong>: con el de Desarrollo no se
+                    leen los flags de Producción.
+                </li>
+                <li>
+                    En el sistema se instala el paquete
+                    <code>flags-portal/client</code> y se ponen
+                    <code>FLAGS_URL</code> y <code>FLAGS_TOKEN</code> en su
+                    <code>.env</code>.
+                </li>
+                <li>
+                    El sistema aparece aquí como <strong>Pendiente</strong>, con
+                    los flags que va usando su código.
+                </li>
+                <li>
+                    Un Admin pulsa <strong>Aprobar</strong> y desde ese momento
+                    recibe sus flags.
+                </li>
+                <li>
+                    Para instalarlo en otro servidor (Pruebas, Producción) se
+                    genera el token de ese ambiente en la columna
+                    <strong>Tokens</strong>. El de Producción solo lo genera un
+                    Admin.
+                </li>
+            </ol>
+        </section>
+    </div>
+
+    <!-- Nueva aplicación -->
+    <Dialog v-model:open="creating">
+        <DialogContent>
+            <DialogHeader>
+                <DialogTitle>Nueva aplicación</DialogTitle>
+                <DialogDescription>
+                    Se crea pendiente: recibirá sus flags cuando un Admin la
+                    apruebe.
+                </DialogDescription>
+            </DialogHeader>
+
+            <form class="grid gap-4" @submit.prevent="create">
+                <div class="grid gap-2">
+                    <Label for="app-name">Nombre</Label>
+                    <Input
+                        id="app-name"
+                        v-model="form.name"
+                        placeholder="Almacén"
+                        required
+                    />
+                    <InputError :message="form.errors.name" />
+                </div>
+                <div class="grid gap-2">
+                    <Label for="app-key">Key (opcional)</Label>
+                    <Input
+                        id="app-key"
+                        v-model="form.key"
+                        placeholder="Se genera del nombre: almacen"
+                    />
+                    <p class="text-xs text-muted-foreground">
+                        Identificador único: minúsculas, números y guiones.
+                    </p>
+                    <InputError :message="form.errors.key" />
+                </div>
+                <div class="grid gap-2">
+                    <Label>Primer token, para el ambiente</Label>
+                    <div class="flex flex-wrap gap-2">
+                        <Button
+                            v-for="environment in environments"
+                            :key="environment.key"
+                            type="button"
+                            size="sm"
+                            :variant="
+                                form.environment === environment.key
+                                    ? 'default'
+                                    : 'outline'
+                            "
+                            @click="form.environment = environment.key"
+                        >
+                            {{ environment.name }}
+                        </Button>
+                    </div>
+                    <p class="text-xs text-muted-foreground">
+                        Lo normal es empezar por Desarrollo. Los tokens de los
+                        otros ambientes se generan después, en la lista.
+                    </p>
+                    <InputError :message="form.errors.environment" />
+                </div>
+                <DialogFooter>
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        @click="creating = false"
+                    >
+                        Cancelar
+                    </Button>
+                    <Button type="submit" :disabled="form.processing">
+                        Crear y generar token
+                    </Button>
+                </DialogFooter>
+            </form>
+        </DialogContent>
+    </Dialog>
+
+    <!-- Token recién generado -->
+    <Dialog v-model:open="tokenOpen">
+        <DialogContent v-if="newToken" class="sm:max-w-2xl">
+            <DialogHeader>
+                <DialogTitle>
+                    Token de {{ newToken.name }} ·
+                    {{ newToken.environment_name }}
+                </DialogTitle>
+                <DialogDescription>
+                    Cópialo ahora: no se vuelve a mostrar. Solo sirve para leer
+                    los flags de
+                    <strong>{{ newToken.environment_name }}</strong> ({{
+                        newToken.environment
+                    }}): en otro ambiente el portal lo rechaza.
+                </DialogDescription>
+            </DialogHeader>
+
+            <div class="grid gap-4 text-sm">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-muted-foreground"
+                        >¿En qué está hecho el sistema?</span
+                    >
+                    <Button
+                        v-for="type in systemTypes"
+                        :key="type.value"
+                        size="sm"
+                        :variant="
+                            systemType === type.value ? 'default' : 'outline'
+                        "
+                        @click="systemType = type.value"
+                    >
+                        {{ type.label }}
+                    </Button>
+                </div>
+
+                <div
+                    class="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+                >
+                    <p class="text-muted-foreground">
+                        <template v-if="systemType === 'laravel'">
+                            Todo lo necesario en un zip: el paquete, las
+                            instrucciones y el .env con el token.
+                        </template>
+                        <template v-else>
+                            Un zip con <code>flags.php</code> (ya lleva la
+                            dirección del portal y el token) y las
+                            instrucciones.
+                        </template>
+                    </p>
+                    <Button :disabled="downloading" @click="downloadPackage">
+                        <Download />
+                        {{
+                            downloading
+                                ? 'Preparando…'
+                                : 'Descargar archivos de conexión'
+                        }}
+                    </Button>
+                </div>
+
+                <template v-if="systemType === 'php'">
+                    <div class="grid gap-2">
+                        <p class="font-medium">
+                            1. Copiar <code>flags.php</code> en la raíz del
+                            sistema
+                        </p>
+                    </div>
+
+                    <div class="grid gap-2">
+                        <div class="flex items-center justify-between">
+                            <p class="font-medium">
+                                2. Si tiene un archivo que gestiona la conexión
+                                (<code>conexion.php</code>,
+                                <code>db.php</code>…), agregar al principio:
+                            </p>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                @click="copy(phpRequireLine)"
+                            >
+                                <Copy /> Copiar
+                            </Button>
+                        </div>
+                        <pre
+                            class="overflow-x-auto rounded-md bg-muted p-3 text-xs"
+                        ><code>{{ phpRequireLine }}</code></pre>
+                    </div>
+
+                    <div class="grid gap-2">
+                        <div class="flex items-center justify-between">
+                            <p class="font-medium">
+                                Si no tiene un archivo así (cada página abre su
+                                conexión), arrancarlo con:
+                            </p>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                @click="copy(phpPrependCommand)"
+                            >
+                                <Copy /> Copiar
+                            </Button>
+                        </div>
+                        <pre
+                            class="overflow-x-auto rounded-md bg-muted p-3 text-xs"
+                        ><code>{{ phpPrependCommand }}</code></pre>
+                        <p class="text-xs text-muted-foreground">
+                            Desde la raíz del sistema. Con Apache o PHP-FPM es
+                            una línea en <code>.htaccess</code> o
+                            <code>.user.ini</code>: viene en
+                            <code>INSTALAR.md</code>.
+                        </p>
+                    </div>
+
+                    <p class="text-muted-foreground">
+                        3. Recomendado: comprobar con
+                        <code>php flags.php</code>. Dice si la conexión funciona
+                        y el portal recibe todos sus módulos sin esperar a que
+                        alguien entre al sistema. La aplicación queda pendiente
+                        hasta que un Admin la apruebe aquí.
+                    </p>
+
+                    <div class="grid gap-2">
+                        <div class="flex items-center justify-between">
+                            <p class="font-medium">Token</p>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                @click="copy(newToken.token)"
+                            >
+                                <Copy /> Copiar
+                            </Button>
+                        </div>
+                        <pre
+                            class="overflow-x-auto rounded-md bg-muted p-3 text-xs break-all whitespace-pre-wrap"
+                        ><code>{{ newToken.token }}</code></pre>
+                    </div>
+                </template>
+
+                <template v-else>
+                    <div class="grid gap-2">
+                        <p class="font-medium">
+                            1. Instalar el paquete en el sistema
+                        </p>
+                        <pre
+                            class="overflow-x-auto rounded-md bg-muted p-3 text-xs"
+                        ><code>mkdir -p packages
+cp -r /ruta/del/zip/flags-client packages/
+composer config repositories.flags-client path packages/flags-client
+composer require flags-portal/client:@dev</code></pre>
+                        <p class="text-xs text-muted-foreground">
+                            Desde la raíz del proyecto. La carpeta tiene que
+                            quedar en <code>packages/flags-client</code>, no en
+                            la raíz.
+                        </p>
+                    </div>
+
+                    <div class="grid gap-2">
+                        <div class="flex items-center justify-between">
+                            <p class="font-medium">2. Añadir a su .env</p>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                @click="copy(envSnippet)"
+                            >
+                                <Copy /> Copiar
+                            </Button>
+                        </div>
+                        <pre
+                            class="overflow-x-auto rounded-md bg-muted p-3 text-xs break-all whitespace-pre-wrap"
+                        ><code>{{ envSnippet }}</code></pre>
+                    </div>
+
+                    <p class="text-muted-foreground">
+                        3. Comprobar con <code>php artisan flags:status</code>.
+                        La aplicación queda pendiente hasta que un Admin la
+                        apruebe aquí.
+                    </p>
+                </template>
+            </div>
+
+            <DialogFooter>
+                <Button @click="tokenOpen = false">Listo</Button>
+            </DialogFooter>
+        </DialogContent>
+    </Dialog>
+</template>

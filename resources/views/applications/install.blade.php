@@ -1,0 +1,78 @@
+# Conectar "{!! $application->name !!}" al portal de feature flags
+
+Este zip trae todo lo necesario. Funciona con Laravel 12 o 13 (PHP 8.3+) y no hay que cambiar el
+código del sistema.
+
+## 1. Copiar el paquete
+
+La carpeta `flags-client` de este zip tiene que quedar en `packages/flags-client` **dentro** del
+proyecto (no en su raíz). Desde la raíz del proyecto:
+
+```
+mkdir -p packages
+cp -r /ruta/donde/descomprimiste/el/zip/flags-client packages/
+```
+
+Debe quedar así:
+
+```
+mi-proyecto/
+├── app/
+├── composer.json
+└── packages/
+    └── flags-client/
+        ├── composer.json
+        └── src/
+```
+
+## 2. Instalarlo
+
+Desde la raíz del proyecto:
+
+```
+composer config repositories.flags-client path packages/flags-client
+composer require flags-portal/client:@dev
+```
+
+Si dice *"The `url` supplied for the path (packages/flags-client) repository does not exist"*, la
+carpeta no está en `packages/flags-client`: revisar el paso 1.
+
+## 3. Configurar
+
+Añadir al `.env` del proyecto el contenido de `flags.env`:
+
+```
+{!! $env !!}```
+
+Y luego:
+
+```
+php artisan config:clear
+php artisan flags:status
+```
+
+Debe decir "Conectada, pero pendiente de aprobación".
+
+**Este token es de {!! $environment->name !!} ({!! $environment->key !!})**: solo sirve para leer los flags de
+ese ambiente. Para instalar el sistema en otro servidor (pruebas, producción) hay que generar en el portal
+el token de ese ambiente y ponerlo en el `.env` de ese servidor. Antes de desplegar en producción:
+`php artisan flags:check`.
+
+## 4. Aprobar
+
+Avisar a un Admin del portal para que apruebe "{!! $application->name !!}" en **Aplicaciones**.
+Hasta entonces el sistema funciona exactamente igual que antes.
+
+## Qué hace el paquete
+
+- Detecta los módulos del sistema a partir de sus URL (`/productos/*` → "Módulo productos") y los
+  muestra en el portal, **encendidos**. Si en el portal se apaga uno, sus páginas muestran el aviso
+  "Función no disponible".
+- En el código se pueden usar flags propios: `Flags::enabled('nuevo-reporte')`, el middleware
+  `flag:nuevo-reporte` o `@flag('nuevo-reporte') ... @endflag` en Blade. Aparecen solos en el portal.
+- Si el portal no responde, todo sigue funcionando con los valores por defecto.
+
+**Guarda el token en un sitio seguro:** el portal no lo vuelve a mostrar. Si se pierde, un Admin
+puede generar otro.
+
+Más detalles en `flags-client/README.md`.
