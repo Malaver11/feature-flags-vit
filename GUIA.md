@@ -56,7 +56,7 @@ Cómo poner en marcha el portal, usarlo día a día y conectarle otros sistemas,
 
 ### Requisitos
 
-- PHP 8.3+ con la extensión `intl`, Composer y Node.js.
+- PHP 8.4+ con la extensión `intl`, Composer y Node.js.
 - PostgreSQL con una base para el portal (p. ej. `feature_flags`) y, para los tests, `feature_flags_test`.
 
 ### Instalar

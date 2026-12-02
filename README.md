@@ -39,7 +39,7 @@ ya configurados en el zip de conexión de cada aplicación.
 
 ## Instalar
 
-Requisitos: PHP 8.3+ (con `intl`), Composer, Node.js y PostgreSQL.
+Requisitos: PHP 8.4+ (con `intl`), Composer, Node.js y PostgreSQL.
 
 ```bash
 composer install && npm install
