@@ -11,7 +11,8 @@ use Illuminate\Console\Command;
  */
 class FlagsStatusCommand extends Command
 {
-    protected $signature = 'flags:status';
+    protected $signature = 'flags:status
+        {--modules : Lista los módulos y submódulos detectados}';
 
     protected $description = 'Comprueba la conexión con el portal de flags y muestra los flags de esta aplicación';
 
@@ -20,9 +21,19 @@ class FlagsStatusCommand extends Command
         $this->line('Portal:   '.(config('flags.url') ?: '(falta FLAGS_URL)'));
         $this->line('Token:    '.(config('flags.token') ? 'configurado' : '(falta FLAGS_TOKEN)'));
         $this->line('Ambiente: '.$flags->environment());
-        $this->line('Módulos:  '.($modules->enabled()
-            ? count($modules->detect()).' detectados en las rutas'
-            : 'detección desactivada'));
+        $this->line('Módulos:  '.match (true) {
+            ! $modules->enabled() => 'detección desactivada',
+            $modules->mode() === 'controller' => count($modules->detect()).' detectados, solo por controller (FLAGS_MODULES_BY=controller)',
+            default => count($modules->detect()).' detectados por URL (para usar los controllers: FLAGS_MODULES_BY=controller)',
+        });
+        if (app()->configurationIsCached()) {
+            $this->warn('La configuración está en caché: los cambios del .env no se ven hasta ejecutar php artisan config:clear.');
+        }
+        if ($this->option('modules')) {
+            foreach ($modules->detect() as $module) {
+                $this->line(($module['parent'] ? '    └─ ' : '  ').$module['name'].'  ('.$module['key'].')');
+            }
+        }
         $this->line('');
 
         // Envía los flags y roles declarados (si hay) y comprueba el token.

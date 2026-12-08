@@ -29,6 +29,9 @@
  *   las páginas muestran un aviso ("no estará disponible hoy de 9:00 a 13:00") y,
  *   durante el corte, "Función no disponible" dice cuándo vuelve.
  *
+ * - Con 'by' => 'controller' (en CONFIG), solo cuentan los controllers: cada controller es
+ *   un módulo y cada una de sus funciones, un submódulo que se puede apagar por separado.
+ *
  * Comprobar la conexión desde la terminal:   php flags.php
  *
  * Requiere PHP 8.3 o superior. En un PHP más antiguo no se conecta: todo usa sus
@@ -77,6 +80,28 @@ namespace FlagsPortal {
 
         // Módulos detectados a partir de las páginas. false = no hay módulos.
         'modules' => true,
+
+        // De dónde salen los módulos:
+        //   'pages'      -> de las páginas y carpetas (lo que se explica arriba).
+        //   'controller' -> SOLO de los controllers: cada clase VentasController (o cualquier
+        //                   clase dentro de una carpeta controllers/ o controladores/) es un
+        //                   módulo y cada una de sus funciones públicas, un submódulo:
+        //                   VentasController::anular -> "modulo-ventas" › "modulo-ventas-anular".
+        //                   Las páginas sueltas no se leen. Para saber qué controller y qué
+        //                   función atiende cada visita se mira la URL:
+        //                     index.php?controller=ventas&action=anular   (parámetros, ver abajo)
+        //                     /ventas/anular  o  index.php/ventas/anular   (URL amigables)
+        //                     controllers/VentasController.php?action=anular
+        //                   Si el sistema decide el controller de otra forma, llamar en su router:
+        //                     Flags::controller('Ventas', 'anular');
+        'by' => 'pages',
+
+        // Solo con 'by' => 'controller': nombre del parámetro de la URL con el controller y
+        // con la función. null = se buscan solos entre controller, controlador, ctrl, c,
+        // modulo, module, mod, m (controller) y action, accion, metodo, method, funcion,
+        // function, act, a, op, opcion (función).
+        'controller_param' => null,
+        'action_param' => null,
 
         // Páginas (sin .php) que no son un módulo, por ejemplo ['chart', 'ajax'].
         // La portada y el inicio de sesión (index, login, salir...) se ignoran siempre.
@@ -148,6 +173,22 @@ namespace FlagsPortal {
             'editar', 'modificar', 'actualizar', 'guardar', 'eliminar', 'borrar', 'gestionar',
             'buscar', 'generar', 'detalle', 'reporte', 'exportar', 'importar', 'imprimir', 'descargar',
             'consultar', 'procesar', 'ajax',
+        ];
+
+        /** Carpetas cuyas clases son controllers aunque no se llamen XxxController. */
+        public const CONTROLLER_DIRS = ['controllers', 'controller', 'controladores', 'controlador'];
+
+        /** Parámetros de la URL con el nombre del controller (si CONFIG['controller_param'] es null). */
+        public const CONTROLLER_PARAMS = ['controller', 'controlador', 'ctrl', 'c', 'modulo', 'module', 'mod', 'm'];
+
+        /** Parámetros de la URL con el nombre de la función (si CONFIG['action_param'] es null). */
+        public const ACTION_PARAMS = ['action', 'accion', 'metodo', 'method', 'funcion', 'function', 'act', 'a', 'op', 'opcion'];
+
+        /** Nombres en el portal de las funciones típicas de un controller. */
+        public const METHOD_LABELS = [
+            'index' => 'Listado', 'create' => 'Formulario de alta', 'store' => 'Guardar nuevo',
+            'show' => 'Ver detalle', 'edit' => 'Formulario de edición', 'update' => 'Guardar cambios',
+            'destroy' => 'Eliminar', 'delete' => 'Eliminar',
         ];
 
         /** Respuestas ya pedidas en esta petición, por usuario y rol. */
@@ -313,17 +354,48 @@ namespace FlagsPortal {
 
             $script = (string) ($_SERVER['SCRIPT_FILENAME'] ?? '');
 
-            // Sin descripción: la pone scan() con todas las páginas del módulo.
-            self::$modules = self::modulesFor($script);
+            if (self::byController()) {
+                [$controller, $method] = self::requestedController($script);
+                self::$modules = $controller !== null ? self::controllerModules($controller, $method) : [];
+            } else {
+                // Sin descripción: la pone scan() con todas las páginas del módulo.
+                self::$modules = self::modulesFor($script);
+            }
 
+            self::block($script);
+            self::announce();
+        }
+
+        /**
+         * Para sistemas con su propio router: comprueba un controller y su función y,
+         * si están apagados en el portal, muestra "Función no disponible" y no sigue.
+         * Llamarlo justo antes de ejecutar el controller:
+         *   Flags::controller('Ventas', 'anular');   // o 'VentasController', 'ventas_controller'...
+         * Solo hace algo con CONFIG['by'] = 'controller'.
+         */
+        public static function controller(string $controller, ?string $method = null): void
+        {
+            if (PHP_SAPI === 'cli' || ! self::active() || ! self::byController()) {
+                return;
+            }
+            $found = self::findController($controller);
+            if ($found === null) {
+                return;
+            }
+
+            self::$modules = self::controllerModules($found, self::findMethod($found, $method));
+            self::block((string) ($_SERVER['SCRIPT_FILENAME'] ?? ''));
+        }
+
+        /** Si alguno de los módulos de esta visita está apagado, muestra el aviso y termina. */
+        private static function block(string $script): void
+        {
             foreach (self::$modules as $key => $module) {
                 if (! self::enabled($key, true)) {
                     self::showDisabled($script, $key);
                     exit;
                 }
             }
-
-            self::announce();
         }
 
         /**
@@ -609,6 +681,10 @@ HTML;
          */
         public static function scan(): array
         {
+            if (self::byController()) {
+                return self::scanControllers();
+            }
+
             $root = __DIR__;
             $files = [];
             $iterator = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
@@ -784,7 +860,7 @@ HTML;
             if ($sync !== null && ! $sync['ok']) {
                 echo $sync['message']."\n";
             }
-            echo "\nMódulos encontrados en las páginas: ".count($modules)."\n";
+            echo "\n".(self::byController() ? 'Módulos encontrados en los controllers' : 'Módulos encontrados en las páginas').': '.count($modules)."\n";
             foreach ($modules as $key => $module) {
                 echo "  {$key}  ({$module['description']})\n";
             }
@@ -899,6 +975,312 @@ HTML;
         private static function failure(array $response): string
         {
             return "El portal respondió {$response['code']}: ".($response['json']['message'] ?? 'error desconocido');
+        }
+
+        private static function byController(): bool
+        {
+            return (CONFIG['by'] ?? 'pages') === 'controller' && CONFIG['modules'];
+        }
+
+        /**
+         * Módulos de los controllers: uno por controller y un submódulo por cada función.
+         *
+         * @return array<string, array{key: string, name: string, description: string, default: bool, parent: string|null}>
+         */
+        private static function scanControllers(): array
+        {
+            $modules = [];
+            foreach (self::controllers(true) as $controller) {
+                $functions = array_values($controller['methods']);
+                $first = self::controllerModules($controller, null);
+                $key = array_key_first($first);
+                $modules[$key] = $first[$key] + ['description' => substr(
+                    'Controller '.$controller['class'].' ('.$controller['file'].'). Funciones: '.implode(', ', $functions), 0, 1000)];
+                foreach ($functions as $method) {
+                    $sub = self::controllerModules($controller, $method);
+                    $subKey = array_key_last($sub);
+                    $modules[$subKey] = $sub[$subKey] + ['description' => substr(
+                        "Función {$controller['class']}::{$method} ({$controller['file']})", 0, 1000)];
+                }
+            }
+
+            // Primero los controllers: si hay que recortar, que no quede una función sin su controller.
+            uasort($modules, function (array $a, array $b) {
+                return [$a['parent'] !== null, $a['key']] <=> [$b['parent'] !== null, $b['key']];
+            });
+            $modules = array_slice($modules, 0, 190, true);
+            ksort($modules);
+
+            return $modules;
+        }
+
+        /**
+         * Módulo del controller y, si se da, submódulo de la función, primero el padre.
+         *
+         * @return array<string, array{key: string, name: string, default: bool, parent: string|null}>
+         */
+        private static function controllerModules(array $controller, ?string $method): array
+        {
+            $key = substr(self::PREFIX.implode('-', $controller['words']), 0, 100);
+            $modules = [$key => [
+                'key' => $key,
+                'name' => 'Módulo '.$controller['label'],
+                'default' => true,
+                'parent' => null,
+            ]];
+
+            if ($method !== null && (CONFIG['submodules'] ?? true)) {
+                $words = self::nameWords($method);
+                $subKey = substr($key.'-'.implode('-', $words), 0, 100);
+                $label = self::METHOD_LABELS[strtolower($method)] ?? ucfirst(implode(' ', $words));
+                $modules[$subKey] = [
+                    'key' => $subKey,
+                    'name' => 'Submódulo '.$controller['label'].' › '.$label,
+                    'default' => true,
+                    'parent' => $key,
+                ];
+            }
+
+            return $modules;
+        }
+
+        /**
+         * Controller y función que atiende esta visita, según la URL. [null, null] si no
+         * es de ningún controller (entonces la página no se bloquea).
+         *
+         * @return array{0: array|null, 1: string|null}
+         */
+        private static function requestedController(string $script): array
+        {
+            $params = array_merge($_POST, $_GET);
+            $pick = function ($config, array $defaults) use ($params): ?string {
+                foreach ($config !== null ? [$config] : $defaults as $name) {
+                    if (isset($params[$name]) && is_scalar($params[$name]) && (string) $params[$name] !== '') {
+                        return (string) $params[$name];
+                    }
+                }
+
+                return null;
+            };
+            $action = $pick(CONFIG['action_param'] ?? null, self::ACTION_PARAMS);
+
+            // 1. index.php?controller=ventas&action=anular
+            $name = $pick(CONFIG['controller_param'] ?? null, self::CONTROLLER_PARAMS);
+            if ($name !== null && ($controller = self::findController($name)) !== null) {
+                return [$controller, self::findMethod($controller, $action)];
+            }
+
+            // 2. Se entró directo al archivo del controller: controllers/VentasController.php?action=anular
+            $real = realpath($script) ?: $script;
+            foreach (self::controllers() as $controller) {
+                if (__DIR__.'/'.$controller['file'] === $real) {
+                    return [$controller, self::findMethod($controller, $action)];
+                }
+            }
+
+            // 3. URL amigable: /ventas/anular o index.php/ventas/anular
+            $path = (string) ($_SERVER['PATH_INFO'] ?? '');
+            if ($path === '') {
+                $path = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
+                $base = rtrim(str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? ''))), '/');
+                if ($base !== '' && strpos($path, $base.'/') === 0) {
+                    $path = substr($path, strlen($base));
+                }
+            }
+            $segments = array_values(array_filter(explode('/', urldecode($path)), function ($segment) {
+                return $segment !== '' && ! preg_match('/\.php$/i', $segment);
+            }));
+            if ($segments && ($controller = self::findController($segments[0])) !== null) {
+                return [$controller, self::findMethod($controller, $action ?? ($segments[1] ?? null))];
+            }
+
+            return [null, null];
+        }
+
+        /** El controller por su nombre: "ventas", "Ventas", "VentasController", "ventas_controller"... */
+        private static function findController(string $name): ?array
+        {
+            $wanted = self::compact($name);
+            foreach (self::controllers() as $controller) {
+                if (in_array($wanted, $controller['aliases'], true)) {
+                    return $controller;
+                }
+            }
+
+            return null;
+        }
+
+        /** La función pedida, o "index" si no se pidió ninguna y existe; null si no es del controller. */
+        private static function findMethod(array $controller, ?string $method): ?string
+        {
+            $wanted = self::compact($method ?? 'index');
+            foreach ($controller['methods'] as $name) {
+                if (self::compact($name) === $wanted) {
+                    return $name;
+                }
+            }
+
+            return null;
+        }
+
+        /** "Ver-Detalle", "ver_detalle", "verDetalle" -> "verdetalle" */
+        private static function compact(string $name): string
+        {
+            return preg_replace('/[^a-z0-9]/', '', strtolower($name));
+        }
+
+        /** "VentasController" -> ['ventas'], "verDetalle" -> ['ver', 'detalle'] */
+        private static function nameWords(string $name): array
+        {
+            return self::words(preg_replace('/(?<=[a-z0-9])(?=[A-Z])/', ' ', $name));
+        }
+
+        /**
+         * Controllers del sistema (se guardan una hora): sus clases y funciones públicas.
+         *
+         * @return list<array{class: string, file: string, words: list<string>, label: string, aliases: list<string>, methods: list<string>}>
+         */
+        private static function controllers(bool $fresh = false): array
+        {
+            static $controllers = null;
+            if ($controllers !== null && ! $fresh) {
+                return $controllers;
+            }
+            $cached = $fresh ? null : self::cacheGet('controllers:v1');
+            if (is_array($cached)) {
+                return $controllers = $cached;
+            }
+
+            $root = __DIR__;
+            $ignored = array_map('strtolower', array_merge(self::ALWAYS_IGNORED, ['auth'], CONFIG['ignore']));
+            $found = [];
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
+                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+                function (\SplFileInfo $file) {
+                    $name = $file->getFilename();
+
+                    return $name[0] !== '.' && ! ($file->isDir() && in_array(strtolower($name), self::SKIP_DIRS, true));
+                }
+            ));
+            $files = 0;
+            foreach ($iterator as $file) {
+                if (strtolower($file->getExtension()) !== 'php' || $file->getRealPath() === __FILE__ || ++$files > 5000) {
+                    continue;
+                }
+                $relative = str_replace('\\', '/', substr($file->getRealPath(), strlen($root) + 1));
+                $inDir = (bool) array_intersect(array_map('strtolower', explode('/', dirname($relative))), self::CONTROLLER_DIRS);
+                $named = (bool) preg_match('/(controller|controlador)$/i', $file->getBasename('.php'));
+                if (! $inDir && ! $named) {
+                    continue;
+                }
+
+                foreach (self::classesIn($file->getRealPath()) as $class => $info) {
+                    $base = preg_replace('/^(controller|controlador)_?|_?(controller|controlador)$/i', '', $class);
+                    if ($info['abstract'] || $base === '' || strtolower($base) === 'base'
+                        || (! $inDir && ! preg_match('/(controller|controlador)/i', $class))) {
+                        continue; // la clase base de la que heredan los demás
+                    }
+                    $words = self::nameWords($base);
+                    if (! $words || in_array($words[0], $ignored, true) || in_array(implode('-', $words), $ignored, true)) {
+                        continue;
+                    }
+                    $key = implode('-', $words);
+                    $found[$key] = [
+                        'class' => $class,
+                        'file' => $relative,
+                        'words' => $words,
+                        'label' => ucfirst(implode(' ', $words)),
+                        'aliases' => array_values(array_unique([self::compact($class), self::compact($base)])),
+                        'methods' => array_values(array_unique(array_merge($found[$key]['methods'] ?? [], $info['methods']))),
+                    ];
+                }
+            }
+            ksort($found);
+            $controllers = array_values($found);
+            self::cachePut('controllers:v1', $controllers, 3600);
+
+            return $controllers;
+        }
+
+        /**
+         * Clases de un archivo con sus funciones públicas (sin las mágicas __construct...).
+         * Se lee el código sin ejecutarlo.
+         *
+         * @return array<string, array{abstract: bool, methods: list<string>}>
+         */
+        private static function classesIn(string $file): array
+        {
+            $tokens = @token_get_all((string) @file_get_contents($file));
+            $skip = [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT];
+            $modifiers = [T_ABSTRACT, T_FINAL, T_PUBLIC, T_PROTECTED, T_PRIVATE, T_STATIC, T_READONLY];
+            $next = function (int $i) use ($tokens, $skip) {
+                for ($j = $i + 1; isset($tokens[$j]); $j++) {
+                    if (is_array($tokens[$j]) && in_array($tokens[$j][0], $skip, true) || $tokens[$j] === '&') {
+                        continue;
+                    }
+
+                    return is_array($tokens[$j]) && $tokens[$j][0] === T_STRING ? $tokens[$j][1] : null;
+                }
+
+                return null;
+            };
+            $previous = function (int $i) use ($tokens, $skip) {
+                for ($j = $i - 1; $j >= 0; $j--) {
+                    if (! (is_array($tokens[$j]) && in_array($tokens[$j][0], $skip, true))) {
+                        return is_array($tokens[$j]) ? $tokens[$j][0] : $tokens[$j];
+                    }
+                }
+
+                return null;
+            };
+
+            $classes = [];
+            $class = null;
+            $classDepth = 0;
+            $depth = 0;
+            $seen = [];
+            foreach ($tokens as $i => $token) {
+                if (is_string($token)) {
+                    if ($token === '{') {
+                        $depth++;
+                    } elseif ($token === '}') {
+                        $depth--;
+                        if ($class !== null && $depth === $classDepth) {
+                            $class = null;
+                        }
+                    }
+                    if ($token !== '&') {
+                        $seen = [];
+                    }
+
+                    continue;
+                }
+                [$id, $text] = $token;
+                if ($id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+                    $depth++;
+                } elseif (in_array($id, $modifiers, true)) {
+                    $seen[] = $id;
+                } elseif ($id === T_CLASS && $class === null && ! in_array($previous($i), [T_DOUBLE_COLON, T_NEW], true)) {
+                    $name = $next($i);
+                    if ($name !== null) {
+                        $class = $name;
+                        $classDepth = $depth;
+                        $classes[$name] = ['abstract' => in_array(T_ABSTRACT, $seen, true), 'methods' => []];
+                    }
+                    $seen = [];
+                } elseif ($id === T_FUNCTION && $class !== null && $depth === $classDepth + 1) {
+                    $name = $next($i);
+                    if ($name !== null && strpos($name, '__') !== 0
+                        && ! in_array(T_PRIVATE, $seen, true) && ! in_array(T_PROTECTED, $seen, true)) {
+                        $classes[$class]['methods'][] = $name;
+                    }
+                    $seen = [];
+                } elseif (! in_array($id, $skip, true)) {
+                    $seen = [];
+                }
+            }
+
+            return $classes;
         }
 
         /**

@@ -86,13 +86,8 @@ Al conectarse, el sistema envía solo sus módulos al portal, todos **encendidos
 páginas muestran "Función no disponible".
 
 - **Por URL** (lo normal): `/ventas`, `/ventas/reportes` → módulo *Ventas* con el submódulo *Reportes*.
-- **Por controller** (solo Laravel): añadir al `.env` del sistema
-
-  ```
-  FLAGS_MODULES_BY=controller
-  ```
-
-  y `php artisan config:clear`. Cada controller es un módulo y cada función, un submódulo:
+- **Solo por controller**: cada controller es un módulo y cada función, un submódulo. Las rutas o
+  páginas sin controller **no se leen** ni se bloquean.
 
   | En el código | En el portal |
   |---|---|
@@ -100,8 +95,17 @@ páginas muestran "Función no disponible".
   | `VentasController@index` | Submódulo *Listado* |
   | `VentasController@anular` | Submódulo *Anular* |
 
-  Se puede apagar una sola función (solo esa ruta deja de funcionar) o el controller entero (se apagan
-  todas). Las rutas sin controller propio se siguen agrupando por URL.
+  - **Laravel:** `FLAGS_MODULES_BY=controller` en el `.env` del sistema y `php artisan config:clear`.
+    Comprobar con `php artisan flags:status --modules`: debe decir *"solo por controller"* y listar los
+    controllers. Si sigue saliendo *"por URL"*, la configuración está en caché (vuelve a
+    `config:clear`). Sirve también con controllers de módulos (`Modules\Ventas\Http\Controllers\...`).
+  - **PHP sin framework:** `'by' => 'controller'` en el `CONFIG` de `flags.php` y comprobar con
+    `php flags.php`. El controller y la función salen de la URL (`?controller=ventas&action=anular`,
+    `/ventas/anular`...); si el sistema usa otros nombres de parámetro o su propio router, ver el
+    `INSTALAR.md` del zip (`controller_param`, `action_param` o `Flags::controller('Ventas', 'anular')`).
+
+  Se puede apagar una sola función (solo esa deja de funcionar) o el controller entero (se apagan
+  todas).
 
 En **Feature Flags**, el botón **Encendidos y apagados** muestra el estado real de cada flag por ambiente.
 
@@ -116,5 +120,7 @@ En **Feature Flags**, el botón **Encendidos y apagados** muestra el estado real
 | `flags:status`: ambiente distinto | El token es de un ambiente y el sistema tiene otro `APP_ENV` | Descomentar `FLAGS_ENVIRONMENT=` en el `.env` (viene en `flags.env`) |
 | La descarga del zip da error | Falta la carpeta `flags-client` o permisos | El mensaje lo dice; detalle en `storage/logs/laravel.log` del portal |
 | Los módulos no aparecen | Aún no se visitó ninguna página o falta aprobar | Visitar una página o ejecutar `flags:status`, y aprobar en el portal |
+| Con modo controller sigue leyendo todo (URL, páginas) | La configuración está en caché o el modo no está puesto | `php artisan config:clear` y `flags:status --modules`; en PHP, `'by' => 'controller'` en `flags.php` |
+| Una función apagada sigue funcionando (PHP sin framework) | No se reconoce el controller en la URL | Ajustar `controller_param` / `action_param`, o llamar a `Flags::controller()` en el router |
 
 Si el portal está caído, los sistemas conectados siguen funcionando con sus valores por defecto.

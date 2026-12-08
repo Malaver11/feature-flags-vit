@@ -68,9 +68,11 @@ Hasta entonces el sistema funciona exactamente igual que antes.
 - Detecta los módulos del sistema a partir de sus URL (`/productos/*` → "Módulo productos") y los
   muestra en el portal, **encendidos**. Si en el portal se apaga uno, sus páginas muestran el aviso
   "Función no disponible".
-- **Por controller:** con `FLAGS_MODULES_BY=controller` en el `.env`, cada controller es un módulo y
-  cada una de sus funciones un submódulo (`VentasController@anular` → "Ventas › Anular"), y se puede
-  apagar una sola función. Si se apaga el controller, se apagan todas. Después: `php artisan config:clear`.
+- **Solo por controller:** con `FLAGS_MODULES_BY=controller` en el `.env` y `php artisan config:clear`,
+  solo cuentan los controllers: cada controller es un módulo y cada una de sus funciones un submódulo
+  (`VentasController@anular` → "Ventas › Anular"), y se puede apagar una sola función. Si se apaga el
+  controller, se apagan todas. Las rutas sin controller no se tocan. Para ver lo detectado:
+  `php artisan flags:status --modules`.
 - En el código se pueden usar flags propios: `Flags::enabled('nuevo-reporte')`, el middleware
   `flag:nuevo-reporte` o `@flag('nuevo-reporte') ... @endflag` en Blade. Aparecen solos en el portal.
 - Si el portal no responde, todo sigue funcionando con los valores por defecto.

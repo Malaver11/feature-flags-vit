@@ -92,6 +92,12 @@ class RouteModules
         return (bool) $this->config['enabled'];
     }
 
+    /** De dónde salen los módulos: 'controller' o 'url'. */
+    public function mode(): string
+    {
+        return $this->config['by'] === 'controller' ? 'controller' : 'url';
+    }
+
     /**
      * Módulos y submódulos del sistema, listos para enviar al portal:
      *   ['modulo-reportes' => ['key' => ..., 'name' => ..., 'description' => ..., 'default' => true, 'parent' => null],
@@ -161,8 +167,10 @@ class RouteModules
             return [];
         }
 
-        if ($this->config['by'] === 'controller' && ($levels = $this->controllerLevels($route)) !== null) {
-            return $levels;
+        // Por controller solo cuentan las rutas con un controller del sistema: el resto
+        // (Route::view, closures, paquetes) no es un módulo y no se apaga.
+        if ($this->config['by'] === 'controller') {
+            return $this->controllerLevels($route) ?? [];
         }
 
         return array_map(fn (string $segment) => [
@@ -176,7 +184,9 @@ class RouteModules
 
     /**
      * Controller (módulo) y función (submódulo) de una ruta, o null si la ruta no
-     * tiene un controller del propio sistema: entonces se agrupa por URL.
+     * tiene un controller del propio sistema (closures, Route::view, paquetes de vendor/).
+     *   App\Http\Controllers\Admin\UsuarioController      -> "admin-usuario"
+     *   Modules\Ventas\Http\Controllers\FacturaController  -> "factura" (sistemas por módulos)
      *
      * @return list<array{key: string, label: string, source: string}>|null
      */
@@ -189,13 +199,16 @@ class RouteModules
             return null;
         }
 
-        $namespace = $this->appNamespace().'Http\\Controllers\\';
-        if (! is_string($class) || ! str_starts_with($class, $namespace)) {
+        if (! is_string($class) || ! $this->isOwnController($class)) {
             return null; // Route::view, Inertia, paquetes de terceros...
         }
 
         // "Admin\UsuarioController" -> ['Admin', 'Usuario']
-        $parts = explode('\\', Str::beforeLast(substr($class, strlen($namespace)), 'Controller') ?: 'Controller');
+        $namespace = $this->appNamespace().'Http\\Controllers\\';
+        $relative = str_starts_with($class, $namespace)
+            ? substr($class, strlen($namespace))
+            : (Str::contains($class, '\\Controllers\\') ? Str::afterLast($class, '\\Controllers\\') : class_basename($class));
+        $parts = explode('\\', Str::beforeLast($relative, 'Controller') ?: 'Controller');
         $words = array_map(fn (string $part) => Str::kebab($part), $parts);
 
         $ignored = [...self::ALWAYS_IGNORED, 'auth', ...array_map('strtolower', (array) $this->config['ignore'])];
@@ -220,6 +233,20 @@ class RouteModules
             'label' => self::METHOD_LABELS[$method] ?? Str::headline($method),
             'source' => "{$short}@{$method}",
         ]];
+    }
+
+    /** Controller escrito en el sistema: no viene de vendor/ (Laravel, paquetes...). */
+    private function isOwnController(string $class): bool
+    {
+        if (str_starts_with($class, $this->appNamespace())) {
+            return true;
+        }
+        if (! class_exists($class)) {
+            return false;
+        }
+        $file = (new \ReflectionClass($class))->getFileName();
+
+        return is_string($file) && ! str_contains(str_replace('\\', '/', $file), '/vendor/');
     }
 
     private function appNamespace(): string

@@ -60,10 +60,12 @@ return [
 
         // De dónde salen los módulos:
         //   'url'        -> por la URL: /ventas, /ventas/reportes -> "modulo-ventas" › "reportes"
-        //   'controller' -> por el código: cada controller es un módulo y cada una de sus
+        //   'controller' -> SOLO los controllers: cada controller es un módulo y cada una de sus
         //                   funciones, un submódulo: VentasController@anular -> "modulo-ventas" ›
         //                   "modulo-ventas-anular". Así se puede apagar una sola función.
-        //                   Las rutas sin controller propio se siguen agrupando por URL.
+        //                   Las rutas sin controller del sistema (closures, Route::view, paquetes)
+        //                   no son módulos y nunca se bloquean.
+        //                   Ver lo detectado: php artisan flags:status --modules
         'by' => env('FLAGS_MODULES_BY', 'url'),
 
         // Prefijo de la key de cada módulo en el portal.

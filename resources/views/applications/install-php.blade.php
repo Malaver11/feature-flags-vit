@@ -81,6 +81,24 @@ Hasta entonces el sistema funciona exactamente igual que antes.
   ```
 - Si el portal no responde, todo sigue funcionando con los valores por defecto.
 
+## Si el sistema usa controllers
+
+Poner `'by' => 'controller'` en `CONFIG`. Entonces **solo cuentan los controllers**: cada controller
+es un módulo y cada una de sus funciones públicas, un submódulo que se puede apagar por separado
+(`VentasController::anular` → "Ventas › Anular"). Las páginas sueltas no se leen.
+
+- Son controllers las clases `XxxController` o `XxxControlador` y las que están en una carpeta
+  `controllers/` o `controladores/`.
+- El controller y la función de cada visita salen de la URL:
+  `index.php?controller=ventas&action=anular`, `/ventas/anular`, `index.php/ventas/anular` o
+  `controllers/VentasController.php?action=anular`. Si los parámetros se llaman de otra forma
+  (`?pagina=ventas&op=anular`): `'controller_param' => 'pagina'` y `'action_param' => 'op'`.
+- Si el sistema tiene su propio router, llamar antes de ejecutar el controller:
+  ```php
+  Flags::controller('Ventas', 'anular');
+  ```
+- `php flags.php` lista los controllers y funciones encontrados.
+
 ## Opcional: configuración
 
 Al principio de `flags.php`, en `CONFIG`:
