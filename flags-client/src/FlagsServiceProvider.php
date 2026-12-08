@@ -111,7 +111,7 @@ class FlagsServiceProvider extends ServiceProvider
             }
 
             $flags = $this->app->make(FlagsClient::class);
-            foreach ($this->app->make(RouteModules::class)->modulesFor($route->uri()) as $module) {
+            foreach ($this->app->make(RouteModules::class)->modulesForRoute($route) as $module) {
                 if (! $flags->enabled($module, true)) {
                     return DisabledResponse::make($request, $module);
                 }

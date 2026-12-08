@@ -13,9 +13,12 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
+use Phar;
+use PharData;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Throwable;
 use ZipArchive;
 
 /**
@@ -163,18 +166,14 @@ class ApplicationController extends Controller
         $environment = $applicationToken->environment;
 
         $source = realpath((string) config('flags.client_package_path'));
-        abort_unless($source && is_file($source.'/composer.json'), 500, 'No se encuentra el paquete cliente (FLAGS_CLIENT_PATH).');
+        abort_unless($source && is_file($source.'/composer.json'), 500, 'No se encuentra el paquete cliente: la carpeta flags-client del portal no está (revisar FLAGS_CLIENT_PATH en el .env).');
 
-        $zipPath = tempnam(sys_get_temp_dir(), 'flags-');
-        $zip = new ZipArchive;
-        $zip->open($zipPath, ZipArchive::OVERWRITE);
+        $url = $this->portalUrl($request);
+        $files = ($data['type'] ?? 'laravel') === 'php'
+            ? $this->standaloneClientFiles($source, $application, $environment, $token, $url)
+            : $this->laravelPackageFiles($source, $application, $environment, $token, $url);
 
-        if (($data['type'] ?? 'laravel') === 'php') {
-            $this->addStandaloneClient($zip, $source, $application, $environment, $token);
-        } else {
-            $this->addLaravelPackage($zip, $source, $application, $environment, $token);
-        }
-        $zip->close();
+        $zipPath = self::writeZip($files);
 
         return response()->download($zipPath, "conexion-{$application->key}.zip")->deleteFileAfterSend();
     }
@@ -227,43 +226,117 @@ class ApplicationController extends Controller
         return back();
     }
 
-    private function addLaravelPackage(ZipArchive $zip, string $source, Application $application, Environment $environment, string $token): void
+    /**
+     * @return array<string, string> ruta dentro del zip => contenido
+     */
+    private function laravelPackageFiles(string $source, Application $application, Environment $environment, string $token, string $url): array
     {
-        $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($source, RecursiveDirectoryIterator::SKIP_DOTS));
-        foreach ($files as $file) {
-            $relative = substr($file->getPathname(), strlen($source) + 1);
-            if (! preg_match('#^(vendor|node_modules|\.git|standalone)(/|$)|^composer\.lock$#', $relative)) {
-                $zip->addFile($file->getPathname(), 'flags-client/'.$relative);
+        $files = [];
+        $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($source, RecursiveDirectoryIterator::SKIP_DOTS));
+        foreach ($iterator as $file) {
+            $relative = str_replace('\\', '/', substr($file->getPathname(), strlen($source) + 1));
+            if (! preg_match('#^(vendor|node_modules|\.git|standalone|tests)(/|$)|^composer\.lock$#', $relative)) {
+                $files['flags-client/'.$relative] = (string) file_get_contents($file->getPathname());
             }
         }
 
-        $env = 'FLAGS_URL='.config('app.url')."\nFLAGS_TOKEN={$token}\n".self::environmentHint($environment);
-        $zip->addFromString('flags.env', $env);
-        $zip->addFromString('INSTALAR.md', view('applications.install', [
+        $env = "FLAGS_URL={$url}\nFLAGS_TOKEN={$token}\n".self::environmentHint($environment);
+        $files['flags.env'] = $env;
+        $files['INSTALAR.md'] = view('applications.install', [
             'application' => $application,
             'environment' => $environment,
             'env' => $env,
-        ])->render());
+        ])->render();
+
+        return $files;
     }
 
     /**
      * standalone/flags.php del paquete con la URL, el token y su ambiente en su configuración.
+     *
+     * @return array<string, string>
      */
-    private function addStandaloneClient(ZipArchive $zip, string $source, Application $application, Environment $environment, string $token): void
+    private function standaloneClientFiles(string $source, Application $application, Environment $environment, string $token, string $url): array
     {
         $template = @file_get_contents($source.'/standalone/flags.php');
-        abort_if($template === false, 500, 'No se encuentra standalone/flags.php en el paquete cliente.');
+        abort_if($template === false, 500, 'No se encuentra standalone/flags.php en la carpeta flags-client del portal.');
 
-        $zip->addFromString('flags.php', strtr($template, [
-            "'__FLAGS_URL__'" => var_export((string) config('app.url'), true),
-            "'__FLAGS_TOKEN__'" => var_export($token, true),
-            "'environment' => 'development'," => "'environment' => ".var_export($environment->key, true).',',
-        ]));
-        $zip->addFromString('INSTALAR.md', view('applications.install-php', [
-            'application' => $application,
-            'environment' => $environment,
-            'url' => config('app.url'),
-        ])->render());
+        return [
+            'flags.php' => strtr($template, [
+                "'__FLAGS_URL__'" => var_export($url, true),
+                "'__FLAGS_TOKEN__'" => var_export($token, true),
+                "'environment' => 'development'," => "'environment' => ".var_export($environment->key, true).',',
+            ]),
+            'INSTALAR.md' => view('applications.install-php', [
+                'application' => $application,
+                'environment' => $environment,
+                'url' => $url,
+            ])->render(),
+        ];
+    }
+
+    /**
+     * Dirección del portal que se pone en el zip (FLAGS_URL). Por orden:
+     * 1. FLAGS_PUBLIC_URL del .env, si está.
+     * 2. APP_URL, salvo que sea localhost y al portal se haya entrado por otra dirección
+     *    (http://192.168.1.20:8000): entonces esa, porque "localhost" en otra máquina
+     *    sería ella misma y el sistema no encontraría el portal.
+     */
+    private function portalUrl(Request $request): string
+    {
+        $public = trim((string) config('flags.public_url'));
+        if ($public !== '') {
+            return rtrim($public, '/');
+        }
+
+        $appUrl = rtrim((string) config('app.url'), '/');
+        $loopback = fn (string|false|null $host) => in_array(strtolower((string) $host), ['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'], true);
+
+        if ($appUrl === '' || ($loopback(parse_url($appUrl, PHP_URL_HOST)) && ! $loopback($request->getHost()))) {
+            return $request->getSchemeAndHttpHost();
+        }
+
+        return $appUrl;
+    }
+
+    /**
+     * Escribe el zip en un archivo temporal. Usa la extensión zip de PHP y, si el
+     * servidor no la tiene, Phar (viene con PHP): así la descarga no depende de ella.
+     *
+     * @param  array<string, string>  $files
+     */
+    private static function writeZip(array $files): string
+    {
+        $base = tempnam(sys_get_temp_dir(), 'flags-');
+        abort_if($base === false, 500, 'No se pudo crear el zip: la carpeta temporal del servidor no permite escribir.');
+
+        if (class_exists(ZipArchive::class)) {
+            $zip = new ZipArchive;
+            abort_unless($zip->open($base, ZipArchive::OVERWRITE) === true, 500, 'No se pudo crear el zip en la carpeta temporal del servidor.');
+            foreach ($files as $name => $contents) {
+                $zip->addFromString($name, $contents);
+            }
+            $zip->close();
+
+            return $base;
+        }
+
+        abort_unless(class_exists(PharData::class), 500, 'No se pudo crear el zip: PHP no tiene la extensión zip ni phar. Instalar php-zip en el servidor del portal.');
+
+        @unlink($base);
+        $path = $base.'.zip'; // PharData decide el formato por la extensión
+        try {
+            $zip = new PharData($path, 0, null, Phar::ZIP);
+            foreach ($files as $name => $contents) {
+                $zip->addFromString($name, $contents);
+            }
+            unset($zip);
+        } catch (Throwable $e) {
+            report($e);
+            abort(500, 'No se pudo crear el zip: '.$e->getMessage());
+        }
+
+        return $path;
     }
 
     /**

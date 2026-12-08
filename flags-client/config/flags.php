@@ -58,17 +58,28 @@ return [
     'modules' => [
         'enabled' => env('FLAGS_MODULES', true),
 
+        // De dónde salen los módulos:
+        //   'url'        -> por la URL: /ventas, /ventas/reportes -> "modulo-ventas" › "reportes"
+        //   'controller' -> por el código: cada controller es un módulo y cada una de sus
+        //                   funciones, un submódulo: VentasController@anular -> "modulo-ventas" ›
+        //                   "modulo-ventas-anular". Así se puede apagar una sola función.
+        //                   Las rutas sin controller propio se siguen agrupando por URL.
+        'by' => env('FLAGS_MODULES_BY', 'url'),
+
         // Prefijo de la key de cada módulo en el portal.
         'prefix' => 'modulo-',
 
         // Submódulos: el tramo siguiente de la URL es un módulo dentro del módulo.
         //   /reportes/stock, /reportes/stock/{fecha}  ->  "modulo-reportes-stock" (dentro de "modulo-reportes")
-        // Si se apaga el módulo, se apagan también sus submódulos. Los parámetros ({id})
-        // y las acciones (create, edit...) no son submódulos. false = un solo nivel.
+        //   /productos/{id}/imagenes                  ->  "modulo-productos-imagenes"
+        // Si se apaga el módulo, se apagan también sus submódulos. Los parámetros ({id}),
+        // las versiones (v1) y las acciones (create, listar, exportar...) no son
+        // submódulos: ver RouteModules::ACTIONS. false = un solo nivel.
         'submodules' => env('FLAGS_SUBMODULES', true),
 
-        // URL que agrupan por el segundo tramo: /api/clientes -> "modulo-api-clientes".
-        'group_prefixes' => ['api', 'admin'],
+        // URL que agrupan por el segundo tramo: /api/clientes -> "modulo-api-clientes",
+        // /panel/usuarios -> "modulo-panel-usuarios" (y /api/v1/clientes -> "modulo-api-clientes").
+        'group_prefixes' => ['api', 'admin', 'panel', 'dashboard', 'sistema', 'app', 'modulos', 'modules'],
 
         // Primeros tramos que no se tratan como módulo, por ejemplo ['home', 'ayuda'].
         // El inicio de sesión (login, logout, password...) y las herramientas internas

@@ -116,7 +116,7 @@ class ErrorReport extends Model
     }
 
     /**
-     * Problema reportado por una persona desde la pantalla "Errores".
+     * Problema reportado por una persona desde la pantalla "Reporte".
      *
      * @param  array{title: string, description: string, application_id?: int|null, environment_key?: string|null, url?: string|null}  $data
      */

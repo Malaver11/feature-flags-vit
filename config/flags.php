@@ -17,6 +17,11 @@ return [
     // junto con las instrucciones y el token (o solo standalone/flags.php para PHP sin framework).
     'client_package_path' => env('FLAGS_CLIENT_PATH', base_path('flags-client')),
 
+    // Dirección del portal que se pone en ese zip (FLAGS_URL de los sistemas). Vacío = APP_URL,
+    // salvo que APP_URL sea localhost y al portal se entre por otra dirección (la IP de la red):
+    // entonces se usa esa, porque "localhost" en la máquina del sistema no es el portal.
+    'public_url' => env('FLAGS_PUBLIC_URL'),
+
     // Avisos por correo de los cambios en estos ambientes (un resumen por acción: un
     // cambio, uno masivo o una aprobación). Van a los Admin y Release Manager activos
     // (menos a quien hizo el cambio) y a los correos de FLAGS_NOTIFY_EMAILS, separados

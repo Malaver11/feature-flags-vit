@@ -166,6 +166,7 @@ async function downloadPackage() {
             {
                 method: 'POST',
                 headers: {
+                    Accept: 'application/json',
                     'Content-Type': 'application/json',
                     'X-XSRF-TOKEN': xsrfToken(),
                     'X-Requested-With': 'XMLHttpRequest',
@@ -179,20 +180,45 @@ async function downloadPackage() {
         );
 
         if (!response.ok) {
-            toast.error('No se pudo generar la descarga.');
+            toast.error(await downloadError(response));
 
             return;
         }
 
-        // Descarga el archivo sin salir de la página.
+        // Descarga el archivo sin salir de la página. El enlace va en la página y
+        // la URL se libera un poco después: si no, Firefox a veces corta la descarga.
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement('a');
         link.href = url;
         link.download = `conexion-${newToken.value.key}.zip`;
+        document.body.appendChild(link);
         link.click();
-        URL.revokeObjectURL(url);
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch {
+        toast.error(
+            'No se pudo descargar: no hay conexión con el portal. Comprueba que sigue en marcha.',
+        );
     } finally {
         downloading.value = false;
+    }
+}
+
+// Explica por qué no se pudo descargar, con el motivo que da el portal.
+async function downloadError(response: Response): Promise<string> {
+    const data = await response.json().catch(() => null);
+    const detail: string | undefined =
+        data?.errors?.token?.[0] ?? data?.message ?? undefined;
+
+    switch (response.status) {
+        case 419:
+            return 'La sesión caducó: recarga la página y genera el token otra vez.';
+        case 403:
+            return 'Tu rol no puede descargar los archivos de conexión (hace falta Admin o Developer).';
+        case 422:
+            return detail ?? 'El token no corresponde a esta aplicación.';
+        default:
+            return `No se pudo generar la descarga (error ${response.status}${detail ? `: ${detail}` : ''}). El detalle está en storage/logs/laravel.log del portal.`;
     }
 }
 

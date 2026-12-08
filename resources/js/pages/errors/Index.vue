@@ -88,7 +88,7 @@ const props = defineProps<{
 
 defineOptions({
     layout: {
-        breadcrumbs: [{ title: 'Errores', href: errorsIndex() }],
+        breadcrumbs: [{ title: 'Reporte', href: errorsIndex() }],
     },
 });
 
@@ -226,7 +226,7 @@ const selectClass =
 </script>
 
 <template>
-    <Head title="Errores" />
+    <Head title="Reporte de errores" />
 
     <div class="flex flex-col gap-6 p-4">
         <div class="flex flex-wrap items-start justify-between gap-4">

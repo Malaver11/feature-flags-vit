@@ -1,6 +1,6 @@
 # Conectar "{!! $application->name !!}" al portal de feature flags
 
-Este zip trae todo lo necesario. Funciona con Laravel 12 o 13 (PHP 8.3+) y no hay que cambiar el
+Este zip trae todo lo necesario. Funciona con Laravel 11, 12 o 13 (PHP 8.2+) y no hay que cambiar el
 código del sistema.
 
 ## 1. Copiar el paquete
@@ -68,6 +68,9 @@ Hasta entonces el sistema funciona exactamente igual que antes.
 - Detecta los módulos del sistema a partir de sus URL (`/productos/*` → "Módulo productos") y los
   muestra en el portal, **encendidos**. Si en el portal se apaga uno, sus páginas muestran el aviso
   "Función no disponible".
+- **Por controller:** con `FLAGS_MODULES_BY=controller` en el `.env`, cada controller es un módulo y
+  cada una de sus funciones un submódulo (`VentasController@anular` → "Ventas › Anular"), y se puede
+  apagar una sola función. Si se apaga el controller, se apagan todas. Después: `php artisan config:clear`.
 - En el código se pueden usar flags propios: `Flags::enabled('nuevo-reporte')`, el middleware
   `flag:nuevo-reporte` o `@flag('nuevo-reporte') ... @endflag` en Blade. Aparecen solos en el portal.
 - Si el portal no responde, todo sigue funcionando con los valores por defecto.

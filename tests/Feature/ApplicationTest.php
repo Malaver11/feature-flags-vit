@@ -353,6 +353,32 @@ class ApplicationTest extends TestCase
             ->assertSessionHasErrors('type');
     }
 
+    public function test_the_zip_points_to_the_address_other_machines_can_reach(): void
+    {
+        $token = $this->createAlmacen();
+        config(['app.url' => 'http://localhost:8000']);
+
+        $download = function (string $url) use ($token): string {
+            $response = $this->actingAs($this->user('developer@example.com'))
+                ->post($url, ['token' => $token])
+                ->assertOk();
+            $zip = new \ZipArchive;
+            $zip->open($response->baseResponse->getFile()->getPathname());
+            $env = (string) $zip->getFromName('flags.env');
+            $zip->close();
+
+            return $env;
+        };
+
+        // Con APP_URL=localhost, si se entra al portal por la IP de la red, el zip lleva la IP.
+        $this->assertStringContainsString('FLAGS_URL=http://192.168.1.20:8000'."\n", $download('http://192.168.1.20:8000/applications/almacen/package'));
+        // Desde la misma máquina, APP_URL tal cual.
+        $this->assertStringContainsString('FLAGS_URL=http://localhost:8000'."\n", $download('http://localhost:8000/applications/almacen/package'));
+        // FLAGS_PUBLIC_URL manda siempre.
+        config(['flags.public_url' => 'https://flags.empresa.local/']);
+        $this->assertStringContainsString('FLAGS_URL=https://flags.empresa.local'."\n", $download('http://192.168.1.20:8000/applications/almacen/package'));
+    }
+
     public function test_a_description_written_in_the_portal_is_not_overwritten_by_the_system(): void
     {
         $token = $this->createAlmacen();

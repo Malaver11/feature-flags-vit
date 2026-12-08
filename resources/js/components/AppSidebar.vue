@@ -75,7 +75,7 @@ const navItems = computed<NavItem[]>(() => [
     },
     // Todos pueden reportar un problema; el número (abiertos) solo lo ven Admin y Developer.
     {
-        title: 'Errores',
+        title: 'Reporte',
         href: errorsIndex(),
         icon: TriangleAlert,
         badge: (page.props.openErrors as number | undefined) ?? 0,

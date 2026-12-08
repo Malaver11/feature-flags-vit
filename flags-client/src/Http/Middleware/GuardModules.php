@@ -7,6 +7,7 @@ use FlagsPortal\Client\FlagsClient;
 use FlagsPortal\Client\Http\DisabledResponse;
 use FlagsPortal\Client\RouteModules;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Route;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -24,10 +25,10 @@ class GuardModules
 
     public function handle(Request $request, Closure $next): Response
     {
-        $uri = $request->route()?->uri();
+        $route = $request->route();
 
-        // Módulo y submódulo: si el padre está apagado, el submódulo también.
-        foreach ($uri === null ? [] : $this->modules->modulesFor($uri) as $module) {
+        // Módulo y submódulo (por URL o por controller): si el padre está apagado, el submódulo también.
+        foreach ($route instanceof Route ? $this->modules->modulesForRoute($route) : [] as $module) {
             if (! $this->flags->enabled($module, true)) {
                 return DisabledResponse::make($request, $module);
             }

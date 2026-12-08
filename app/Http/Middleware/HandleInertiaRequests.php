@@ -47,7 +47,7 @@ class HandleInertiaRequests extends Middleware
             ],
             // Propuestas que este usuario puede aprobar: el número junto a "Aprobaciones".
             'pendingApprovals' => fn () => $request->user() ? $this->pendingApprovals($request->user()) : 0,
-            // Errores abiertos: el número junto a "Errores" (solo para quien los resuelve).
+            // Errores abiertos: el número junto a "Reporte" (solo para quien los resuelve).
             'openErrors' => fn () => $request->user()?->can('viewAll', ErrorReport::class) ? ErrorReport::open()->count() : 0,
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
         ];

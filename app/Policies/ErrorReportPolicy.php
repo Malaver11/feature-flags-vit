@@ -8,7 +8,7 @@ use App\Models\User;
 
 /**
  * Reporte de errores:
- *  - Todos entran en "Errores" y pueden reportar un problema a mano.
+ *  - Todos entran en "Reporte" y pueden reportar un problema a mano.
  *  - Admin y Developer (quienes lo arreglan) ven todos los errores, con su detalle
  *    técnico, y los marcan como resueltos. Los demás solo ven lo que reportaron ellos:
  *    los fallos internos pueden traer datos que no deben ver todos.

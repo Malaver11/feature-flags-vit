@@ -15,7 +15,9 @@
  *
  * Qué hace solo:
  * - Cada página .php es un módulo, encendido: productos.php, eliminar_producto.php y
- *   lista_productos.php van a "modulo-producto". Al conectarse (con la primera visita
+ *   lista_productos.php van a "modulo-producto". Las carpetas son módulos y sus páginas,
+ *   submódulos: inventario/kardex.php va a "modulo-inventario-kardex", dentro de
+ *   "modulo-inventario" (si se apaga el módulo, se apagan sus submódulos). Al conectarse (con la primera visita
  *   o con "php flags.php") recorre las páginas del sistema y el portal conoce todos
  *   sus módulos. Si en el portal se apaga uno, sus páginas muestran "Función no
  *   disponible" (el texto se cambia en CONFIG).
@@ -52,8 +54,10 @@ namespace FlagsPortal {
         // null = se busca sola entre: idUser, id_usuario, user_id, usuario_id, id, usuario, user.
         'user' => null,
 
-        // OPCIONAL. Clave de $_SESSION con el rol del usuario ("rol", "perfil", "cargo"...).
-        // Con ella, en el portal se puede encender un flag solo para ciertos roles.
+        // Clave de $_SESSION con el rol del usuario. Con ella, en el portal se puede
+        // encender un flag solo para ciertos roles. null = se busca sola entre: rol, role,
+        // perfil, id_rol, rol_id, idRol, id_perfil, perfil_id, cargo, tipo_usuario, nivel.
+        // false = no se envían roles.
         'role' => null,
 
         // OPCIONAL. Nombres legibles de los roles: ['1' => 'Administrador'].
@@ -77,6 +81,15 @@ namespace FlagsPortal {
         // Páginas (sin .php) que no son un módulo, por ejemplo ['chart', 'ajax'].
         // La portada y el inicio de sesión (index, login, salir...) se ignoran siempre.
         'ignore' => [],
+
+        // Submódulos: la página dentro de su carpeta (inventario/kardex.php ->
+        // "Inventario › Kardex"). false = cada carpeta es un módulo, sin submódulos.
+        'submodules' => true,
+
+        // Carpetas que solo agrupan páginas y no son un módulo: con 'src', src/ventas/lista.php
+        // va al módulo "venta". Se suman a las de siempre (src, app, public, pages, paginas,
+        // vistas, views, modulos, modules, admin, panel, sistema).
+        'group_dirs' => [],
 
         // Páginas (sin .php) que van a un módulo concreto: ['generar' => 'venta'].
         'map' => [],
@@ -117,11 +130,24 @@ namespace FlagsPortal {
         /** Carpetas que no se recorren al buscar páginas. */
         public const SKIP_DIRS = ['vendor', 'node_modules'];
 
+        /** Carpetas que solo agrupan páginas: no son un módulo (ver CONFIG['group_dirs']). */
+        public const GROUP_DIRS = [
+            'src', 'app', 'public', 'pages', 'paginas', 'vistas', 'views', 'modulos', 'modules',
+            'admin', 'panel', 'sistema',
+        ];
+
+        /** Claves de $_SESSION donde se busca el rol si CONFIG['role'] es null. */
+        public const ROLE_KEYS = [
+            'rol', 'role', 'perfil', 'id_rol', 'rol_id', 'idRol', 'id_perfil', 'perfil_id', 'idPerfil',
+            'cargo', 'tipo_usuario', 'nivel',
+        ];
+
         /** Primeras palabras que indican una acción sobre el módulo: eliminar_producto -> producto. */
         public const ACTIONS = [
             'lista', 'listar', 'listado', 'ver', 'nuevo', 'nueva', 'crear', 'agregar', 'registrar',
             'editar', 'modificar', 'actualizar', 'guardar', 'eliminar', 'borrar', 'gestionar',
-            'buscar', 'generar', 'detalle', 'reporte',
+            'buscar', 'generar', 'detalle', 'reporte', 'exportar', 'importar', 'imprimir', 'descargar',
+            'consultar', 'procesar', 'ajax',
         ];
 
         /** Respuestas ya pedidas en esta petición, por usuario y rol. */
@@ -136,8 +162,8 @@ namespace FlagsPortal {
         /** false si en esta petición el portal no respondió o rechazó el token. */
         private static $canReport = true;
 
-        /** Módulo de la página actual: ['key' => ..., 'name' => ..., ...] */
-        private static $module = null;
+        /** Módulo y submódulo de la página actual, por key: ['modulo-venta' => ['key' => ..., 'name' => ..., ...]] */
+        private static $modules = [];
 
         private static $guarded = false;
 
@@ -162,8 +188,7 @@ namespace FlagsPortal {
             $default = $default ?? (bool) (CONFIG['flags'][$key]['default'] ?? false);
 
             // El portal no lo conoce (o no respondió): se le informará al terminar.
-            $module = self::$module !== null && self::$module['key'] === $key ? self::$module : null;
-            self::remember('flags', $key, $module ?? ['key' => $key, 'default' => $default]);
+            self::remember('flags', $key, self::$modules[$key] ?? ['key' => $key, 'default' => $default]);
 
             return $default;
         }
@@ -233,19 +258,49 @@ namespace FlagsPortal {
         }
 
         /**
-         * Key del módulo al que pertenece una página, o null si no es un módulo.
-         *   /src/productos.php, /src/eliminar_producto.php  ->  "modulo-producto"
+         * Key del módulo más concreto al que pertenece una página (el submódulo si lo
+         * tiene), o null si no es un módulo.
+         *   /productos.php, /eliminar_producto.php  ->  "modulo-producto"
+         *   /inventario/kardex.php                  ->  "modulo-inventario-kardex"
          */
         public static function moduleFor(string $script): ?string
         {
-            $words = self::moduleWords($script);
+            $modules = self::modulesFor($script);
 
-            return $words ? self::PREFIX.implode('-', $words) : null;
+            return $modules ? array_key_last($modules) : null;
+        }
+
+        /**
+         * Módulo y, si lo hay, submódulo de una página, primero el padre:
+         *   ['modulo-inventario' => [...], 'modulo-inventario-kardex' => [..., 'parent' => 'modulo-inventario']]
+         *
+         * @return array<string, array{key: string, name: string, default: bool, parent: string|null}>
+         */
+        public static function modulesFor(string $script): array
+        {
+            $levels = self::moduleWords($script);
+            $modules = [];
+            $parent = null;
+            foreach ($levels as $i => $words) {
+                $key = self::PREFIX.implode('-', $i === 0 ? $words : array_merge($levels[0], $words));
+                $modules[$key] = [
+                    'key' => $key,
+                    'name' => $i === 0
+                        ? 'Módulo '.implode(' ', $words)
+                        : 'Submódulo '.implode(' ', $levels[0]).' › '.implode(' ', $words),
+                    'default' => true,
+                    'parent' => $parent,
+                ];
+                $parent = $key;
+            }
+
+            return $modules;
         }
 
         /**
          * Se ejecuta al cargar este archivo: si la página es de un módulo apagado
-         * en el portal, muestra "Función no disponible" y no sigue.
+         * en el portal (o de un submódulo, o su módulo lo está), muestra "Función no
+         * disponible" y no sigue.
          */
         public static function guard(): void
         {
@@ -257,23 +312,15 @@ namespace FlagsPortal {
             register_shutdown_function([self::class, 'report']);
 
             $script = (string) ($_SERVER['SCRIPT_FILENAME'] ?? '');
-            $words = self::moduleWords($script);
-            if (! $words) {
-                self::announce();
-
-                return;
-            }
 
             // Sin descripción: la pone scan() con todas las páginas del módulo.
-            self::$module = [
-                'key' => self::PREFIX.implode('-', $words),
-                'name' => 'Módulo '.implode(' ', $words),
-                'default' => true,
-            ];
+            self::$modules = self::modulesFor($script);
 
-            if (! self::enabled(self::$module['key'], true)) {
-                self::showDisabled($script, self::$module['key']);
-                exit;
+            foreach (self::$modules as $key => $module) {
+                if (! self::enabled($key, true)) {
+                    self::showDisabled($script, $key);
+                    exit;
+                }
             }
 
             self::announce();
@@ -611,26 +658,29 @@ HTML;
                 if (isset($included[$file]) || self::insideAny($file, array_keys($libraries))) {
                     continue;
                 }
-                $words = self::moduleWords($file);
-                if (! $words) {
-                    continue;
+                // El módulo recoge también las páginas de sus submódulos.
+                foreach (self::modulesFor($file) as $key => $module) {
+                    $modules[$key] = ($modules[$key] ?? $module + ['pages' => []]);
+                    $modules[$key]['pages'][] = substr($file, strlen($root) + 1);
                 }
-                $key = self::PREFIX.implode('-', $words);
-                $modules[$key]['words'] = $words;
-                $modules[$key]['pages'][] = substr($file, strlen($root) + 1);
             }
             ksort($modules);
 
-            return array_map(function (array $module) {
-                sort($module['pages']);
+            // Primero los módulos: si hay que recortar, que no quede un submódulo sin su padre.
+            uasort($modules, function (array $a, array $b) {
+                return [$a['parent'] !== null, $a['key']] <=> [$b['parent'] !== null, $b['key']];
+            });
 
-                return [
-                    'key' => self::PREFIX.implode('-', $module['words']),
-                    'name' => 'Módulo '.implode(' ', $module['words']),
-                    'description' => substr('Páginas: '.implode(', ', $module['pages']), 0, 1000),
-                    'default' => true,
-                ];
+            $modules = array_map(function (array $module) {
+                sort($module['pages']);
+                $module['description'] = substr('Páginas: '.implode(', ', $module['pages']), 0, 1000);
+                unset($module['pages']);
+
+                return $module;
             }, array_slice($modules, 0, 150, true));
+            ksort($modules);
+
+            return $modules;
         }
 
         /**
@@ -852,7 +902,14 @@ HTML;
         }
 
         /**
-         * Palabras del módulo de una página: "eliminar_producto.php" -> ['producto'].
+         * Palabras del módulo y, si lo hay, del submódulo de una página:
+         *   "eliminar_producto.php"        -> [['producto']]
+         *   "inventario/kardex.php"        -> [['inventario'], ['kardex']]
+         *   "ventas/reportes/mensual.php"  -> [['venta'], ['reporte']]  (dos niveles como máximo)
+         *   "ventas/index.php", "ventas/listar.php" -> [['venta']]
+         * Las carpetas que solo agrupan (src, modulos... ver GROUP_DIRS) no cuentan.
+         *
+         * @return list<list<string>>
          */
         private static function moduleWords(string $script): array
         {
@@ -862,27 +919,58 @@ HTML;
 
             $name = strtolower(pathinfo($script, PATHINFO_FILENAME));
             $ignored = array_map('strtolower', array_merge(self::ALWAYS_IGNORED, CONFIG['ignore']));
-            if (in_array($name, $ignored, true) || in_array(str_replace('_', '-', $name), $ignored, true)) {
+            // index.php dentro de una carpeta es la portada de ese módulo; en la raíz no es nada.
+            $isIgnored = in_array($name, $ignored, true) || in_array(str_replace('_', '-', $name), $ignored, true);
+
+            // Carpetas desde la raíz del sistema (donde está este archivo).
+            $real = realpath($script) ?: $script;
+            $relative = strpos($real, __DIR__.'/') === 0 ? substr($real, strlen(__DIR__) + 1) : basename($real);
+            $groups = array_map('strtolower', array_merge(self::GROUP_DIRS, CONFIG['group_dirs'] ?? []));
+            $dirs = [];
+            foreach (array_slice(explode('/', $relative), 0, -1) as $dir) {
+                $words = self::words($dir);
+                if ($words && ! in_array(strtolower($dir), $groups, true)) {
+                    $dirs[] = $words;
+                }
+            }
+
+            if ($isIgnored && ($name !== 'index' || ! $dirs)) {
                 return [];
             }
 
             if (isset(CONFIG['map'][$name])) {
-                return self::words((string) CONFIG['map'][$name]);
-            }
-
-            $words = self::words($name);
-            while ($words && in_array($words[0], self::ACTIONS, true)) {
-                array_shift($words);
+                $page = self::words((string) CONFIG['map'][$name]);
+            } else {
+                $page = $isIgnored ? [] : self::words($name);
+                // Acciones al principio o al final: eliminar_producto, producto_editar -> producto.
+                while ($page && in_array($page[0], self::ACTIONS, true)) {
+                    array_shift($page);
+                }
+                while ($page && in_array(end($page), self::ACTIONS, true)) {
+                    array_pop($page);
+                }
             }
 
             // "pdf/generar.php": solo una acción, el módulo es la carpeta.
-            if (! $words) {
-                $words = self::words(basename(dirname($script)));
+            if (! $dirs) {
+                return $page ? [self::singularWords($page)] : [];
             }
 
-            if ($words) {
-                $words[] = self::singular(array_pop($words));
+            $levels = [self::singularWords($dirs[0])];
+            if (CONFIG['submodules'] ?? true) {
+                $sub = isset($dirs[1]) ? $dirs[1] : $page;
+                if ($sub && self::singularWords($sub) !== $levels[0]) {
+                    $levels[] = self::singularWords($sub);
+                }
             }
+
+            return $levels;
+        }
+
+        /** ['lista', 'productos'] -> ['lista', 'producto']: solo la última palabra. */
+        private static function singularWords(array $words): array
+        {
+            $words[] = self::singular(array_pop($words));
 
             return $words;
         }
@@ -987,9 +1075,24 @@ HTML;
 
         private static function role(array $session): ?string
         {
-            $role = CONFIG['role'] !== null ? ($session[CONFIG['role']] ?? null) : null;
+            if (CONFIG['role'] === false) {
+                return null;
+            }
 
-            return is_scalar($role) && $role !== '' ? substr((string) $role, 0, 50) : null;
+            $keys = CONFIG['role'] !== null ? [CONFIG['role']] : self::ROLE_KEYS;
+
+            foreach ($keys as $key) {
+                $role = $session[$key] ?? null;
+                // ['id' => 1, 'nombre' => 'Admin'] -> "Admin".
+                if (is_array($role)) {
+                    $role = $role['nombre'] ?? $role['name'] ?? $role['rol'] ?? $role['id'] ?? null;
+                }
+                if (is_scalar($role) && $role !== '' && ! is_bool($role)) {
+                    return substr((string) $role, 0, 50);
+                }
+            }
+
+            return null;
         }
 
         /**

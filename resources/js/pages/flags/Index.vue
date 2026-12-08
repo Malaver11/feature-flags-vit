@@ -9,6 +9,7 @@ import {
     CalendarX2,
     CornerDownRight,
     Hourglass,
+    ListChecks,
     Lock,
     Pencil,
     Power,
@@ -20,7 +21,7 @@ import {
     Users,
     X,
 } from '@lucide/vue';
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
 import ChangeRequestController from '@/actions/App/Http/Controllers/ChangeRequestController';
 import FeatureFlagController from '@/actions/App/Http/Controllers/FeatureFlagController';
@@ -314,6 +315,135 @@ defineOptions({
         breadcrumbs: [{ title: 'Feature Flags', href: flagsIndex() }],
     },
 });
+
+// ---------------- Resumen: qué está encendido y qué no ----------------
+
+// Botón "Encendidos y apagados": todos los flags del proyecto de un vistazo, en un
+// ambiente, sin elegir módulo. Cuenta lo que recibe de verdad el sistema: un
+// submódulo encendido dentro de un módulo apagado le llega apagado.
+const overviewOpen = ref(false);
+const overviewEnv = ref(props.environments[0]?.key ?? '');
+const overviewFilter = ref<'all' | 'on' | 'off'>('all');
+const overviewSearch = ref('');
+
+type OverviewTone = 'on' | 'partial' | 'off' | 'blocked';
+type OverviewRow = {
+    flag: Flag;
+    nested: boolean;
+    on: boolean;
+    tone: OverviewTone;
+    label: string;
+};
+
+function overviewState(
+    flag: Flag,
+    env: EnvironmentData,
+): Pick<OverviewRow, 'on' | 'tone' | 'label'> {
+    const state = flag.states[env.key];
+
+    if (!state?.enabled) {
+        return { on: false, tone: 'off', label: 'Apagado' };
+    }
+
+    const parent = blockedByParent(flag, env);
+    if (parent) {
+        return {
+            on: false,
+            tone: 'blocked',
+            label: `Apagado por su módulo (${parent.name})`,
+        };
+    }
+
+    // Encendido, pero no para todos: porcentaje, roles o usuarios concretos.
+    const limits: string[] = [];
+    if (state.percentage < 100) {
+        limits.push(`al ${state.percentage} %`);
+    }
+    const scope = roleScope(state.roles);
+    if (scope.roles_mode === 'only') {
+        limits.push(`solo para ${roleLabels(scope.roles)}`);
+    } else if (scope.roles_mode === 'except') {
+        limits.push(`menos para ${roleLabels(scope.roles)}`);
+    }
+    if (state.users.length) {
+        limits.push(`+ ${state.users.length} usuario(s)`);
+    }
+
+    return limits.length
+        ? { on: true, tone: 'partial', label: `Encendido ${limits.join(', ')}` }
+        : { on: true, tone: 'on', label: 'Encendido' };
+}
+
+const overviewEnvironment = computed(() =>
+    props.environments.find((env) => env.key === overviewEnv.value),
+);
+
+// Todos, en el orden de la tabla: cada módulo con sus submódulos y luego los sueltos.
+const overviewAll = computed<OverviewRow[]>(() => {
+    const env = overviewEnvironment.value;
+    if (!env) {
+        return [];
+    }
+
+    return [
+        ...modules.value.flatMap((m) => [
+            m,
+            ...(childrenOf.value[m.key] ?? []),
+        ]),
+        ...looseFlags.value,
+    ].map((flag) => ({
+        flag,
+        nested: !!flag.parent && !!byKey.value[flag.parent],
+        ...overviewState(flag, env),
+    }));
+});
+
+const overviewCounts = computed(() => {
+    const on = overviewAll.value.filter((row) => row.on).length;
+
+    return { on, off: overviewAll.value.length - on };
+});
+
+const overviewRows = computed(() => {
+    const term = overviewSearch.value.trim().toLowerCase();
+
+    return overviewAll.value.filter(
+        (row) =>
+            (overviewFilter.value === 'all' ||
+                (overviewFilter.value === 'on') === row.on) &&
+            (!term ||
+                row.flag.name.toLowerCase().includes(term) ||
+                row.flag.key.toLowerCase().includes(term)),
+    );
+});
+
+const overviewToneClass: Record<OverviewTone, string> = {
+    on: 'bg-green-50 text-green-700 dark:bg-green-950/40 dark:text-green-300',
+    partial:
+        'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300',
+    off: 'bg-muted text-muted-foreground',
+    blocked: 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300',
+};
+
+// "Ir": deja el selector en ese flag para editarlo en la tabla.
+async function overviewGo(flag: Flag) {
+    const parent = flag.parent ? byKey.value[flag.parent] : undefined;
+
+    selectedModule.value = parent
+        ? parent.key
+        : isModule(flag)
+          ? flag.key
+          : LOOSE;
+    overviewOpen.value = false;
+
+    // Cambiar de módulo borra el submódulo elegido: se pone después.
+    await nextTick();
+    if (parent) {
+        selectedSub.value = flag.key;
+    } else if (needsSub.value) {
+        selectedSub.value = ALL;
+    }
+}
 
 // ---------------- Reloj para las cuentas regresivas (Fase 4) ----------------
 
@@ -1219,6 +1349,14 @@ function saveMany() {
                 description="Estado de cada flag por ambiente. Pulsa Editar para reservarlo 5 minutos y cambiarlo (se pedirá un motivo)."
             />
             <div class="flex flex-wrap items-center gap-2">
+                <Button
+                    v-if="application && flags.length"
+                    variant="outline"
+                    size="sm"
+                    @click="overviewOpen = true"
+                >
+                    <ListChecks /> Encendidos y apagados
+                </Button>
                 <Button v-if="application" variant="outline" size="sm" as-child>
                     <Link
                         :href="promoteShow({ query: { app: application.key } })"
@@ -2647,6 +2785,109 @@ function saveMany() {
     </Dialog>
 
     <!-- Fecha de caducidad -->
+    <!-- Resumen: qué está encendido y qué no, en un ambiente -->
+    <Dialog v-model:open="overviewOpen">
+        <DialogContent class="flex max-h-[85vh] flex-col sm:max-w-2xl">
+            <DialogHeader>
+                <DialogTitle>
+                    Encendidos y apagados · {{ application?.name }}
+                </DialogTitle>
+                <DialogDescription>
+                    Lo que recibe el sistema en cada ambiente. Un submódulo
+                    dentro de un módulo apagado le llega apagado.
+                </DialogDescription>
+            </DialogHeader>
+
+            <div class="flex flex-wrap items-center gap-2">
+                <Button
+                    v-for="env in environments"
+                    :key="env.key"
+                    size="sm"
+                    :variant="overviewEnv === env.key ? 'default' : 'outline'"
+                    @click="overviewEnv = env.key"
+                >
+                    {{ env.name }}
+                </Button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+                <Button
+                    size="sm"
+                    :variant="overviewFilter === 'all' ? 'secondary' : 'ghost'"
+                    @click="overviewFilter = 'all'"
+                >
+                    Todos ({{ overviewAll.length }})
+                </Button>
+                <Button
+                    size="sm"
+                    :variant="overviewFilter === 'on' ? 'secondary' : 'ghost'"
+                    @click="overviewFilter = 'on'"
+                >
+                    <Power class="text-green-600" /> Encendidos ({{
+                        overviewCounts.on
+                    }})
+                </Button>
+                <Button
+                    size="sm"
+                    :variant="overviewFilter === 'off' ? 'secondary' : 'ghost'"
+                    @click="overviewFilter = 'off'"
+                >
+                    <PowerOff /> Apagados ({{ overviewCounts.off }})
+                </Button>
+                <Input
+                    v-model="overviewSearch"
+                    placeholder="Buscar…"
+                    class="h-8 w-full sm:ml-auto sm:w-48"
+                />
+            </div>
+
+            <div class="min-h-0 flex-1 overflow-y-auto rounded-md border">
+                <p
+                    v-if="!overviewRows.length"
+                    class="p-6 text-center text-sm text-muted-foreground"
+                >
+                    No hay flags que coincidan.
+                </p>
+                <ul v-else class="divide-y text-sm">
+                    <li
+                        v-for="row in overviewRows"
+                        :key="row.flag.key"
+                        class="flex items-center gap-3 px-3 py-2"
+                    >
+                        <CornerDownRight
+                            v-if="row.nested"
+                            class="ml-2 size-4 shrink-0 text-muted-foreground"
+                        />
+                        <div class="min-w-0 flex-1">
+                            <div class="truncate font-medium">
+                                {{ row.flag.name }}
+                            </div>
+                            <div
+                                class="truncate font-mono text-xs text-muted-foreground"
+                            >
+                                {{ row.flag.key }}
+                            </div>
+                        </div>
+                        <span
+                            class="shrink-0 rounded-md px-2 py-0.5 text-xs font-medium"
+                            :class="overviewToneClass[row.tone]"
+                        >
+                            {{ row.label }}
+                        </span>
+                        <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Verlo en la tabla para cambiarlo"
+                            @click="overviewGo(row.flag)"
+                        >
+                            Ir
+                        </Button>
+                    </li>
+                </ul>
+            </div>
+        </DialogContent>
+    </Dialog>
+
     <Dialog v-model:open="expiryOpen">
         <DialogContent v-if="expiring" class="sm:max-w-md">
             <DialogHeader>
