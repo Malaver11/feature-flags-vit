@@ -29,7 +29,8 @@ return [
 
     // OPCIONAL. Atributo del usuario que guarda su rol ("role", "perfil", "tipo"...).
     // Con él, en el portal se puede encender un flag solo para ciertos roles.
-    // null = la aplicación no envía roles. Para algo más complejo:
+    // null = se busca solo (Spatie, columna role/perfil/rol_id...). Si no lo encuentra:
+    // php artisan flags:roles (busca la columna en la base de datos y deja elegirla). Para algo más complejo:
     //   Flags::resolveRoleUsing(function ($user) { return $user->perfil->codigo; });
     'role' => env('FLAGS_ROLE_ATTRIBUTE'),
 

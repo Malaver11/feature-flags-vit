@@ -353,6 +353,41 @@ class ApplicationTest extends TestCase
             ->assertSessionHasErrors('type');
     }
 
+    public function test_the_download_writes_the_chosen_way_of_grouping_modules(): void
+    {
+        $token = $this->createAlmacen();
+        $download = function (array $data): \ZipArchive {
+            $response = $this->actingAs($this->user('developer@example.com'))
+                ->post('/applications/almacen/package', ['token' => $data['token']] + $data)
+                ->assertOk();
+            $zip = new \ZipArchive;
+            $zip->open($response->baseResponse->getFile()->getPathname());
+
+            return $zip;
+        };
+
+        // PHP sin framework: queda en CONFIG de flags.php.
+        $zip = $download(['token' => $token, 'type' => 'php', 'by' => 'controller']);
+        $this->assertStringContainsString("'by' => 'controller',", $zip->getFromName('flags.php'));
+        $this->assertStringNotContainsString("'by' => 'pages',", $zip->getFromName('flags.php'));
+        $this->assertStringContainsString("viene puesto `'by' => 'controller'`", $zip->getFromName('INSTALAR.md'));
+        $this->assertStringContainsString("'by' => 'pages',", $download(['token' => $token, 'type' => 'php'])->getFromName('flags.php'));
+
+        // Laravel: queda en flags.env.
+        $zip = $download(['token' => $token, 'by' => 'carpeta']);
+        $this->assertStringContainsString("FLAGS_MODULES_BY=carpeta\n", $zip->getFromName('flags.env'));
+        $this->assertStringContainsString('FLAGS_MODULES_BY=carpeta', $zip->getFromName('INSTALAR.md'));
+        $this->assertStringContainsString("FLAGS_MODULES_BY=url\n", $download(['token' => $token])->getFromName('flags.env'));
+
+        // Cada tipo solo acepta los suyos.
+        $this->actingAs($this->user('developer@example.com'))
+            ->post('/applications/almacen/package', ['token' => $token, 'by' => 'pages'])
+            ->assertSessionHasErrors('by');
+        $this->actingAs($this->user('developer@example.com'))
+            ->post('/applications/almacen/package', ['token' => $token, 'type' => 'php', 'by' => 'url'])
+            ->assertSessionHasErrors('by');
+    }
+
     public function test_the_zip_points_to_the_address_other_machines_can_reach(): void
     {
         $token = $this->createAlmacen();

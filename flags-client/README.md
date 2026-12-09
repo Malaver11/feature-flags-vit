@@ -8,7 +8,7 @@ módulos (a partir de sus URL) y los flags que use.
 
 1. En el portal, un Admin o Developer entra en **Aplicaciones → Nueva aplicación** (primer token para
    **Desarrollo**, el valor por defecto) y pulsa **Descargar archivos de conexión**. El zip trae este
-   paquete, `INSTALAR.md` y `flags.env` con el token.
+   paquete, `INSTALAR.md` y `flags.env` con el token y el modo de los módulos que se eligió al descargar (`FLAGS_MODULES_BY`).
 2. Desde la raíz del sistema, copiar la carpeta `flags-client` del zip **dentro de `packages/`**
    (tiene que quedar `packages/flags-client/composer.json`) e instalarlo:
    ```bash
@@ -157,6 +157,11 @@ controllers**: cada controller es un módulo y cada una de sus funciones, un sub
   (`Admin`, `Api`, `V1`... las de `group_prefixes`) no cuentan.
 - Las rutas sin controller del propio sistema (closures, `Route::view`, paquetes de `vendor/`) **no son
   módulos**: no aparecen en el portal y nunca se bloquean. Tampoco los controllers de `Auth\`.
+- Lo que trae el **starter kit** de Laravel (Breeze, Jetstream, los kits de Vue/React/Livewire) nunca es un
+  módulo, en ningún modo: inicio de sesión, registro, contraseñas, verificación, dos pasos y los **ajustes de
+  la cuenta** (`settings/profile`, `settings/password`, `settings/appearance`, `settings/security`, `/profile`
+  de Breeze). Apagarlos dejaría a todos sin poder entrar o cambiar su contraseña. Un `settings/empresa`
+  propio del sistema sí es un módulo.
 - `php artisan flags:status --modules` muestra lo detectado y avisa si la configuración está en caché
   (entonces el `.env` no se lee hasta `php artisan config:clear`).
 
@@ -216,7 +221,29 @@ el portal no conoce, el paquete se lo informa al terminar la petición y aparece
 
 ## Roles (opcional)
 
-Si los usuarios tienen un rol, el portal puede encender un flag solo para algunos roles:
+Si los usuarios tienen un rol, el portal puede encender un flag solo para algunos roles. **Se busca solo**,
+sin configurar nada:
+
+- Spatie (`laravel-permission`), Bouncer o Laratrust.
+- Una columna o relación del modelo User: `role`, `rol`, `perfil`, `roles`, `tipo_usuario`, `cargo`, `nivel`…
+- Una clave foránea (`role_id`, `rol_id`, `id_rol`, `perfil_id`, `id_perfil`, `tipo_usuario_id`…): el número se
+  traduce al nombre con su relación (`role()`, `perfil()`) o buscando en su tabla (`roles`, `perfiles`…,
+  columna `name`, `nombre`, `descripcion`…). Al portal llega "Cajero" y no "2".
+
+`php artisan flags:status` dice en la línea **Roles** dónde lo encontró y qué roles tiene el sistema.
+
+**Si no lo encuentra** (o encuentra otra cosa), `php artisan flags:roles`:
+
+- Busca en la tabla de usuarios las columnas que pueden ser el rol (pocos valores que se repiten), muestra
+  sus valores y deja elegir una. Envía esos roles al portal y ofrece guardar `FLAGS_ROLE_ATTRIBUTE` en el `.env`.
+- Si el rol está en una tabla aparte (`usuario_rol`: `usuario_id` + `rol_id`), lo dice y da la línea de
+  `Flags::resolveRoleUsing` para leerlo de ahí.
+- También se pueden escribir: `php artisan flags:roles Administrador Cajero` (o `1=Administrador 2=Cajero`
+  si se guardan como número). Así el portal los conoce, pero para saber el rol de cada usuario hace falta
+  `FLAGS_ROLE_ATTRIBUTE` o `resolveRoleUsing`.
+- Sin preguntas: `php artisan flags:roles --attribute=categoria --no-interaction`.
+
+El portal guarda los roles que recibe: basta con hacerlo una vez. A mano:
 
 ```
 FLAGS_ROLE_ATTRIBUTE=role      # atributo del modelo User: role, perfil, tipo...
@@ -229,6 +256,12 @@ Flags::resolveRoleUsing(function ($user) {
     return $user->perfil->codigo;
 });
 ```
+
+**PHP sin framework:** `php flags.php roles` busca los roles en el código del sistema: comparaciones con el rol
+(`$_SESSION['rol'] == 'Admin'`, `$usuario->perfil === 2`, `in_array($rol, [...])`, `switch ($rol) { case ... }`)
+y volcados `.sql` con `INSERT INTO roles/perfiles` (para el nombre de los que son un número). Los muestra,
+pregunta y los envía al portal; si la clave de `$_SESSION` no es de las que se buscan solas, ofrece ponerla en
+`CONFIG['role']`. También `php flags.php roles Administrador 2=Cajero` para escribirlos.
 
 ## Usuarios concretos (opcional)
 

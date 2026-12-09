@@ -177,7 +177,31 @@ namespace FlagsPortal {
         ];
 
         /** Carpetas que no se recorren al buscar páginas. */
-        public const SKIP_DIRS = ['vendor', 'node_modules'];
+        public const SKIP_DIRS = [
+            'vendor', 'node_modules', 'storage', 'cache', 'tmp', 'temp', 'logs', 'log', 'tests', 'test',
+            'migrations', 'lang', 'locale',
+        ];
+
+        /**
+         * Controllers que traen Laravel o sus kits (Breeze, Jetstream, laravel/ui) para iniciar
+         * sesión, registrarse y cambiar la contraseña: nunca son módulos, ni los de una
+         * carpeta auth/. Los mismos que en el paquete de Laravel (RouteModules).
+         */
+        public const FRAMEWORK_CONTROLLERS = [
+            'AuthenticatedSessionController', 'RegisteredUserController', 'PasswordResetLinkController',
+            'NewPasswordController', 'PasswordController', 'ConfirmablePasswordController',
+            'EmailVerificationPromptController', 'EmailVerificationNotificationController', 'VerifyEmailController',
+            'LoginController', 'RegisterController', 'ForgotPasswordController', 'ResetPasswordController',
+            'ConfirmPasswordController', 'VerificationController', 'LogoutController',
+            'TwoFactorAuthenticatedSessionController', 'TwoFactorAuthenticationController', 'PasskeyController',
+            'CsrfCookieController', 'RedirectController', 'ViewController',
+        ];
+
+        /** Claves de $_SESSION que guardan los datos del usuario: $_SESSION['usuario']['rol']. */
+        public const USER_CONTAINERS = [
+            'usuario', 'user', 'auth', 'login', 'logged', 'logueado', 'usuario_logueado', 'current_user',
+            'datos_usuario', 'user_data', 'userdata', 'sesion', 'session', 'datos', 'data', 'cuenta',
+        ];
 
         /** Carpetas que solo agrupan páginas: no son un módulo (ver CONFIG['group_dirs']). */
         public const GROUP_DIRS = [
@@ -187,8 +211,10 @@ namespace FlagsPortal {
 
         /** Claves de $_SESSION donde se busca el rol si CONFIG['role'] es null. */
         public const ROLE_KEYS = [
-            'rol', 'role', 'perfil', 'id_rol', 'rol_id', 'idRol', 'id_perfil', 'perfil_id', 'idPerfil',
-            'cargo', 'tipo_usuario', 'nivel',
+            'rol_nombre', 'nombre_rol', 'perfil_nombre', 'nombre_perfil', 'rol', 'role', 'perfil', 'roles',
+            'tipo_usuario', 'tipoUsuario', 'user_type', 'usertype', 'cargo', 'nivel', 'nivel_acceso',
+            'privilegio', 'tipo', 'id_rol', 'rol_id', 'role_id', 'idRol', 'idrol', 'id_perfil', 'perfil_id',
+            'idPerfil', 'idperfil', 'id_tipo_usuario', 'tipo_usuario_id', 'cargo_id', 'id_cargo',
         ];
 
         /** Primeras palabras que indican una acción sobre el módulo: eliminar_producto -> producto. */
@@ -770,15 +796,17 @@ HTML;
             if (self::byController()) {
                 return self::scanControllers();
             }
+            // En Laravel todo pasa por public/index.php: no hay páginas sueltas que sean módulos.
+            if (self::isLaravel()) {
+                return [];
+            }
 
             $root = __DIR__;
             $files = [];
             $iterator = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
                 new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
                 function (\SplFileInfo $file) {
-                    $name = $file->getFilename();
-
-                    return $name[0] !== '.' && ! ($file->isDir() && in_array(strtolower($name), self::SKIP_DIRS, true));
+                    return self::walkable($file);
                 }
             ));
             foreach ($iterator as $file) {
@@ -919,6 +947,15 @@ HTML;
                 return 1;
             }
 
+            if (($_SERVER['argv'][1] ?? null) === 'roles') {
+                return self::rolesCli(array_slice($_SERVER['argv'], 2));
+            }
+
+            if (self::isLaravel()) {
+                echo "Este sistema es Laravel: flags.php solo mira la carpeta app/. Para Laravel conviene el paquete\n"
+                    ."flags-client (en el portal, el zip de conexión para Laravel).\n";
+            }
+
             $status = self::status();
             $modules = self::rememberScannedModules();
             $sync = null;
@@ -965,6 +1002,305 @@ HTML;
             }
 
             return 0;
+        }
+
+        /**
+         * php flags.php roles: busca en el código los roles del sistema y los envía al portal.
+         * php flags.php roles Admin 2=Cajero: envía esos tal cual (valor o valor=Nombre).
+         */
+        private static function rolesCli(array $args): int
+        {
+            $typed = self::parseRoles($args);
+            if ($typed) {
+                return self::sendRolesCli($typed);
+            }
+
+            $found = self::findRolesInCode();
+            $key = CONFIG['role'] ?: ($found['key'] ?? null);
+            echo "\nClave de \$_SESSION con el rol: ".($key !== null ? "'{$key}'".(CONFIG['role'] ? ' (de CONFIG)' : ' (usada en el código)') : 'no se encontró')."\n";
+
+            $roles = $found['roles'];
+            if ($roles) {
+                echo 'Roles encontrados: '.count($roles)."\n";
+                foreach ($roles as $role) {
+                    echo '  '.$role['value'].($role['label'] !== null ? ' = '.$role['label'] : '').'   ('.$role['where'].")\n";
+                }
+            } else {
+                echo "No se encontraron roles en el código (comparaciones con el rol ni volcados .sql de una tabla de roles).\n";
+                if ($found['session']) {
+                    echo 'Claves de $_SESSION que usa el sistema: '.implode(', ', array_slice(array_keys($found['session']), 0, 20))."\n";
+                }
+            }
+
+            $interactive = function_exists('stream_isatty') && @stream_isatty(STDIN);
+            if ($interactive) {
+                echo "\n¿Enviar estos roles al portal? Enter = sí, n = no, o escribe otros separados por coma (valor o valor=Nombre):\n> ";
+                $answer = trim((string) fgets(STDIN));
+                if (strtolower($answer) === 'n') {
+                    return 0;
+                }
+                if ($answer !== '' && ! in_array(strtolower($answer), ['s', 'si', 'sí', 'y', 'yes'], true)) {
+                    $roles = self::parseRoles(explode(',', $answer));
+                }
+            }
+            if (! $roles) {
+                echo "\nNada que enviar. Para escribirlos: php flags.php roles Administrador Vendedor (o 1=Administrador 2=Vendedor)\n";
+
+                return 1;
+            }
+            $result = self::sendRolesCli($roles);
+
+            // Una clave que no está entre las que se buscan solas: hay que ponerla en CONFIG.
+            if ($result === 0 && ! CONFIG['role'] && $key !== null && ! in_array($key, self::ROLE_KEYS, true)) {
+                $save = $interactive;
+                if ($interactive) {
+                    echo "¿Guardar 'role' => '{$key}' en CONFIG de flags.php? Así se lee el rol de cada usuario [S/n]:\n> ";
+                    $save = strtolower(trim((string) fgets(STDIN))) !== 'n';
+                }
+                $code = (string) file_get_contents(__FILE__);
+                if ($save && is_writable(__FILE__) && substr_count($code, "        'role' => null,\n") === 1) {
+                    file_put_contents(__FILE__, str_replace("        'role' => null,\n", "        'role' => ".var_export($key, true).",\n", $code));
+                    echo "Guardado en CONFIG.\n";
+                } else {
+                    echo "Para que se lea el rol de cada usuario, poner en CONFIG de flags.php: 'role' => '{$key}',\n";
+                }
+            }
+
+            return $result;
+        }
+
+        /** ["Admin", "2=Cajero"] -> [['value' => 'Admin', 'label' => null], ['value' => '2', 'label' => 'Cajero']] */
+        private static function parseRoles(array $items): array
+        {
+            $roles = [];
+            foreach ($items as $item) {
+                $item = (string) $item;
+                if ($item === '' || $item[0] === '-') {
+                    continue;
+                }
+                $parts = array_map('trim', explode('=', $item, 2));
+                if ($parts[0] !== '') {
+                    $roles[$parts[0]] = ['value' => substr($parts[0], 0, 50), 'label' => isset($parts[1]) && $parts[1] !== '' ? substr($parts[1], 0, 100) : null, 'where' => 'escrito'];
+                }
+            }
+
+            return array_values($roles);
+        }
+
+        private static function sendRolesCli(array $roles): int
+        {
+            $list = [];
+            foreach (array_slice($roles, 0, 50) as $role) {
+                $list[] = ['value' => (string) $role['value'], 'label' => $role['label']];
+            }
+            $response = self::request('POST', 'api/sync', ['flags' => [], 'roles' => $list, 'used' => []]);
+            if ($response === null) {
+                echo 'No se pudo conectar con '.CONFIG['url'].".\n";
+
+                return 1;
+            }
+            if ($response['code'] < 200 || $response['code'] >= 300) {
+                echo self::failure($response)."\n";
+
+                return 1;
+            }
+            echo count($list)." roles enviados al portal: ya se pueden elegir en los flags.\n";
+
+            return 0;
+        }
+
+        /** ¿El nombre (variable, clave o propiedad) es el de un rol? rol, id_perfil, tipoUsuario... */
+        private static function isRoleName(string $name): bool
+        {
+            $parts = preg_split('/_|(?<=[a-z])(?=[A-Z])/', $name) ?: [];
+            $parts = array_map('strtolower', $parts);
+            $joined = implode('', $parts);
+            if (in_array($joined, ['tipousuario', 'usertype', 'nivelacceso', 'idrol', 'idperfil', 'rolid', 'perfilid'], true)) {
+                return true;
+            }
+
+            return (bool) array_intersect($parts, ['rol', 'role', 'roles', 'perfil', 'perfiles', 'cargo', 'privilegio', 'privilegios', 'usertype']);
+        }
+
+        /**
+         * Roles que aparecen en el código: comparaciones con el rol ($_SESSION['rol'] == 'Admin',
+         * $usuario->perfil === 2), in_array($rol, [...]), switch ($rol) { case ... } y volcados
+         * .sql con INSERT INTO roles / perfiles (para el nombre de los que son un número).
+         *
+         * @return array{key: string|null, roles: list<array{value: string, label: string|null, where: string}>, session: array<string, int>}
+         */
+        private static function findRolesInCode(): array
+        {
+            $files = [];
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
+                new \RecursiveDirectoryIterator(__DIR__, \FilesystemIterator::SKIP_DOTS),
+                function (\SplFileInfo $file) {
+                    return self::walkable($file);
+                }
+            ));
+            foreach ($iterator as $file) {
+                $extension = strtolower($file->getExtension());
+                if (in_array($extension, ['php', 'sql'], true) && $file->getRealPath() !== __FILE__ && $file->getSize() < 5000000) {
+                    $files[] = $file->getRealPath();
+                }
+                if (count($files) >= 3000) {
+                    break;
+                }
+            }
+
+            $id = '(?:\$|->|\[\s*[\'"])([A-Za-z_]\w*)[\'"]?\s*\]?';
+            $compare = '(?:===?|!==?|<>)';
+            $found = [];
+            $session = [];
+            $roleKeys = [];
+            $tables = [];
+            $add = function (string $value, string $where) use (&$found) {
+                $value = trim($value);
+                if ($value !== '' && strlen($value) <= 50 && ! isset($found[$value])) {
+                    $found[$value] = ['value' => $value, 'label' => null, 'where' => $where];
+                }
+            };
+
+            foreach ($files as $file) {
+                $code = (string) @file_get_contents($file);
+                $relative = str_replace('\\', '/', substr($file, strlen(__DIR__) + 1));
+                $line = function (int $offset) use ($code, $relative): string {
+                    return $relative.':'.(substr_count(substr($code, 0, $offset), "\n") + 1);
+                };
+
+                if (substr($file, -4) === '.sql') {
+                    // INSERT INTO `roles` (`id`, `nombre`) VALUES (1, 'Administrador'), (2, 'Cajero');
+                    if (preg_match_all('/INSERT\s+INTO\s+[`"]?(\w+)[`"]?\s*(?:\(([^)]*)\))?\s*VALUES\s*(.+?);\s*$/ims', $code, $inserts, PREG_SET_ORDER)) {
+                        foreach ($inserts as $insert) {
+                            if (! self::isRoleName($insert[1]) && ! in_array(strtolower($insert[1]), ['tipos_usuario', 'tipo_usuarios', 'user_types'], true)) {
+                                continue;
+                            }
+                            $columns = $insert[2] !== '' ? array_map(function ($c) {
+                                return strtolower(trim($c, " `\"\n\r\t"));
+                            }, explode(',', $insert[2])) : [];
+                            preg_match_all('/\(([^()]*)\)/', $insert[3], $tuples);
+                            foreach ($tuples[1] as $tuple) {
+                                $values = str_getcsv($tuple, ',', "'", '\\');
+                                $values = array_map('trim', $values);
+                                $idAt = $columns ? array_search('id', $columns, true) : false;
+                                $nameAt = false;
+                                foreach (['nombre', 'name', 'descripcion', 'description', 'rol', 'perfil', 'titulo', 'title', 'nombre_rol', 'nombre_perfil'] as $column) {
+                                    if ($columns && ($at = array_search($column, $columns, true)) !== false) {
+                                        $nameAt = $at;
+                                        break;
+                                    }
+                                }
+                                if ($idAt === false) {
+                                    foreach ($values as $i => $value) {
+                                        if (ctype_digit($value)) {
+                                            $idAt = $i;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if ($nameAt === false) {
+                                    foreach ($values as $i => $value) {
+                                        if ($value !== '' && ! is_numeric($value) && strtoupper($value) !== 'NULL') {
+                                            $nameAt = $i;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if ($idAt !== false && $nameAt !== false && isset($values[$idAt], $values[$nameAt])) {
+                                    $tables[$values[$idAt]] = ['name' => substr($values[$nameAt], 0, 100), 'where' => $relative.' (tabla '.$insert[1].')'];
+                                }
+                            }
+                        }
+                    }
+
+                    continue;
+                }
+
+                // Claves de $_SESSION (la última: $_SESSION['usuario']['rol'] -> rol).
+                if (preg_match_all('/\$_SESSION\s*((?:\[\s*[\'"][\w-]+[\'"]\s*\])+)/', $code, $keys)) {
+                    foreach ($keys[1] as $chain) {
+                        preg_match_all('/[\'"]([\w-]+)[\'"]/', $chain, $names);
+                        $last = end($names[1]);
+                        $session[$last] = ($session[$last] ?? 0) + 1;
+                        if (self::isRoleName($last)) {
+                            $roleKeys[$last] = ($roleKeys[$last] ?? 0) + 1;
+                        }
+                    }
+                }
+
+                // $rol == 'Admin', $_SESSION['perfil'] === 2, 'Admin' == $usuario->rol
+                $patterns = [
+                    '/'.$id.'\s*'.$compare.'\s*(?:([\'"])([^\'"\r\n]{1,50})\2|(\d{1,4})\b)/',
+                    '/(?:([\'"])([^\'"\r\n]{1,50})\1|\b(\d{1,4}))\s*'.$compare.'\s*(?:\$_SESSION\s*\[\s*[\'"]|\$\w+\s*\[\s*[\'"]|\$\w+->|\$)([A-Za-z_]\w*)/',
+                ];
+                if (preg_match_all($patterns[0], $code, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
+                    foreach ($matches as $match) {
+                        if (self::isRoleName($match[1][0])) {
+                            $add(isset($match[4]) && $match[4][0] !== '' ? $match[4][0] : $match[3][0], $line($match[0][1]));
+                        }
+                    }
+                }
+                if (preg_match_all($patterns[1], $code, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
+                    foreach ($matches as $match) {
+                        if (self::isRoleName($match[4][0])) {
+                            $add($match[2][0] !== '' ? $match[2][0] : $match[3][0], $line($match[0][1]));
+                        }
+                    }
+                }
+                // in_array($_SESSION['rol'], ['Admin', 'Jefe'])
+                if (preg_match_all('/in_array\s*\(\s*[^,]*?'.$id.'\s*,\s*(?:array\s*\(|\[)([^\])]*)/', $code, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
+                    foreach ($matches as $match) {
+                        if (self::isRoleName($match[1][0]) && preg_match_all('/([\'"])([^\'"\r\n]{1,50})\1|\b(\d{1,4})\b/', $match[2][0], $values, PREG_SET_ORDER)) {
+                            foreach ($values as $value) {
+                                $add(isset($value[3]) ? $value[3] : $value[2], $line($match[0][1]));
+                            }
+                        }
+                    }
+                }
+                // switch ($rol) { case 'Admin': ... }
+                if (preg_match_all('/switch\s*\(\s*[^)]*?'.$id.'\s*\)\s*\{/', $code, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
+                    foreach ($matches as $match) {
+                        if (! self::isRoleName($match[1][0])) {
+                            continue;
+                        }
+                        $start = $match[0][1] + strlen($match[0][0]);
+                        $depth = 1;
+                        $end = $start;
+                        for ($length = strlen($code); $end < $length && $depth > 0; $end++) {
+                            $depth += $code[$end] === '{' ? 1 : ($code[$end] === '}' ? -1 : 0);
+                        }
+                        $body = substr($code, $start, $end - $start);
+                        if (preg_match_all('/\bcase\s+(?:([\'"])([^\'"\r\n]{1,50})\1|(\d{1,4}))\s*:/', $body, $cases, PREG_SET_ORDER)) {
+                            foreach ($cases as $case) {
+                                $add(isset($case[3]) ? $case[3] : $case[2], $line($match[0][1]));
+                            }
+                        }
+                    }
+                }
+            }
+
+            arsort($roleKeys);
+            $key = $roleKeys ? (string) array_key_first($roleKeys) : null;
+
+            // Los números son ids de la tabla de roles: su nombre del volcado .sql.
+            foreach ($found as $value => $role) {
+                if (isset($tables[$value])) {
+                    $found[$value]['label'] = $tables[$value]['name'];
+                }
+            }
+            // Sin comparaciones en el código, la tabla del volcado: por número si la sesión
+            // guarda el id del rol (id_rol, perfil_id...), si no por nombre.
+            if (! $found && $tables) {
+                $byId = $key !== null && preg_match('/(^id_?|_id$|^id[A-Z]|Id$)/', $key);
+                foreach ($tables as $value => $table) {
+                    $found[$byId ? (string) $value : $table['name']] = $byId
+                        ? ['value' => (string) $value, 'label' => $table['name'], 'where' => $table['where']]
+                        : ['value' => $table['name'], 'label' => null, 'where' => $table['where']];
+                }
+            }
+            arsort($session);
+
+            return ['key' => $key, 'roles' => array_values($found), 'session' => $session];
         }
 
         private static function fetch(string $user, ?string $role, ?string $email = null, ?string $name = null): array
@@ -1281,9 +1617,7 @@ HTML;
             $iterator = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
                 new \RecursiveDirectoryIterator(__DIR__, \FilesystemIterator::SKIP_DOTS),
                 function (\SplFileInfo $file) {
-                    $name = $file->getFilename();
-
-                    return $name[0] !== '.' && ! ($file->isDir() && in_array(strtolower($name), self::SKIP_DIRS, true));
+                    return self::walkable($file);
                 }
             ));
             foreach ($iterator as $file) {
@@ -1669,7 +2003,7 @@ HTML;
             if ($controllers !== null && ! $fresh) {
                 return $controllers;
             }
-            $cached = $fresh ? null : self::cacheGet('controllers:v3');
+            $cached = $fresh ? null : self::cacheGet('controllers:v4');
             if (is_array($cached)) {
                 return $controllers = $cached;
             }
@@ -1680,9 +2014,7 @@ HTML;
             $iterator = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
                 new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
                 function (\SplFileInfo $file) {
-                    $name = $file->getFilename();
-
-                    return $name[0] !== '.' && ! ($file->isDir() && in_array(strtolower($name), self::SKIP_DIRS, true));
+                    return self::walkable($file);
                 }
             ));
             $files = 0;
@@ -1698,7 +2030,19 @@ HTML;
                     continue;
                 }
 
+                // Inicio de sesión, registro, contraseñas: nunca son módulos (carpeta auth/ o los de Laravel).
+                $inAuth = in_array('auth', array_map('strtolower', explode('/', dirname($relative))), true);
                 foreach (self::classesIn($file->getRealPath()) as $class => $info) {
+                    if ($inAuth || in_array($class, self::FRAMEWORK_CONTROLLERS, true)) {
+                        continue;
+                    }
+                    // En un Laravel, los ajustes de la cuenta del starter kit (Settings/ProfileController...).
+                    if (self::isLaravel() && in_array($class, ['ProfileController', 'PasswordController', 'SecurityController',
+                        'AppearanceController', 'TwoFactorAuthenticationController', 'SessionsController', 'DeleteUserController'], true)
+                        && (in_array('settings', array_map('strtolower', explode('/', dirname($relative))), true)
+                            || $relative === 'app/Http/Controllers/ProfileController.php')) {
+                        continue;
+                    }
                     $base = preg_replace('/^(controller|controlador)_?|_?(controller|controlador)$/i', '', $class);
                     if ($info['abstract'] || $base === '' || strtolower($base) === 'base'
                         || (! $inDir && ! preg_match('/(controller|controlador)/i', $class))) {
@@ -1722,7 +2066,7 @@ HTML;
             }
             ksort($found);
             $controllers = array_values($found);
-            self::cachePut('controllers:v3', $controllers, 3600);
+            self::cachePut('controllers:v4', $controllers, 3600);
 
             return $controllers;
         }
@@ -1924,6 +2268,78 @@ HTML;
          * se lee y se cierra enseguida para que su propio session_start() funcione igual.
          */
         private static function session(): array
+        {
+            $session = self::rawSession();
+
+            // Lo de arriba manda; luego lo que está dentro de $_SESSION['usuario'], ['user']...
+            // (hasta dos niveles: $_SESSION['auth']['user']['rol']).
+            $flat = [];
+            $add = function ($data, int $depth) use (&$add, &$flat) {
+                if (is_object($data)) {
+                    $data = get_object_vars($data);
+                }
+                if (! is_array($data)) {
+                    return;
+                }
+                foreach ($data as $key => $value) {
+                    if (is_string($key) && ! array_key_exists($key, $flat)) {
+                        $flat[$key] = $value;
+                    }
+                }
+                if ($depth >= 2) {
+                    return;
+                }
+                foreach ($data as $key => $value) {
+                    if (is_string($key) && (is_array($value) || is_object($value)) && self::isUserContainer($key)) {
+                        $add($value, $depth + 1);
+                    }
+                }
+            };
+            $add($session, 0);
+
+            return $flat;
+        }
+
+        /** ¿Guarda esta clave de la sesión los datos del usuario? usuario, user, datosUsuario... */
+        private static function isUserContainer(string $key): bool
+        {
+            $key = strtolower($key);
+
+            return in_array($key, self::USER_CONTAINERS, true) || strpos($key, 'usuario') !== false || strpos($key, 'user') !== false;
+        }
+
+        /** ¿Se recorre esta carpeta al buscar páginas, controllers o el menú? */
+        private static function walkable(\SplFileInfo $file): bool
+        {
+            $name = $file->getFilename();
+            if ($name[0] === '.') {
+                return false;
+            }
+            if (! $file->isDir()) {
+                return true;
+            }
+            if (in_array(strtolower($name), self::SKIP_DIRS, true)) {
+                return false;
+            }
+            // En un Laravel solo cuenta app/ (lo demás es del framework: config, database, routes...).
+            if (self::isLaravel()) {
+                $relative = str_replace('\\', '/', substr((string) $file->getRealPath(), strlen(__DIR__) + 1));
+
+                return $relative === 'app' || strpos($relative, 'app/') === 0;
+            }
+
+            return true;
+        }
+
+        /** ¿flags.php está en un proyecto Laravel? (Para Laravel está el paquete flags-client.) */
+        private static function isLaravel(): bool
+        {
+            static $laravel = null;
+
+            return $laravel ??= is_file(__DIR__.'/artisan') && is_dir(__DIR__.'/vendor/laravel/framework');
+        }
+
+        private static function rawSession(): array
         {
             if (session_status() === PHP_SESSION_ACTIVE) {
                 return (array) $_SESSION;

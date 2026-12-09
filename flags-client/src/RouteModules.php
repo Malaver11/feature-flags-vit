@@ -64,6 +64,37 @@ class RouteModules
     ];
 
     /**
+     * Controllers que trae Laravel o sus kits de inicio (Breeze, Jetstream, laravel/ui,
+     * Fortify): inicio de sesión, registro, contraseñas y verificación de email. Nunca son
+     * módulos, estén en la carpeta que estén: apagarlos dejaría a todos sin poder entrar.
+     */
+    public const FRAMEWORK_CONTROLLERS = [
+        'AuthenticatedSessionController', 'RegisteredUserController', 'PasswordResetLinkController',
+        'NewPasswordController', 'PasswordController', 'ConfirmablePasswordController',
+        'EmailVerificationPromptController', 'EmailVerificationNotificationController', 'VerifyEmailController',
+        'LoginController', 'RegisterController', 'ForgotPasswordController', 'ResetPasswordController',
+        'ConfirmPasswordController', 'VerificationController', 'LogoutController',
+        'TwoFactorAuthenticatedSessionController', 'TwoFactorAuthenticationController', 'PasskeyController',
+        'CsrfCookieController', 'HandleInertiaRequests', 'RedirectController', 'ViewController',
+    ];
+
+    /**
+     * Ajustes de la cuenta de los starter kits de Laravel (settings/profile, settings/password,
+     * settings/appearance, settings/security... y /profile de Breeze): son del usuario, no un
+     * módulo del sistema. Apagarlos dejaría a todos sin poder cambiar su contraseña.
+     * Un settings/empresa propio del sistema sí es un módulo.
+     */
+    public const STARTER_KIT_SETTINGS = [
+        'profile', 'password', 'appearance', 'security', 'two-factor', 'passkeys', 'sessions', 'delete-account',
+    ];
+
+    /** Controllers de esos ajustes (en Settings\, o ProfileController de Breeze). */
+    public const STARTER_KIT_CONTROLLERS = [
+        'ProfileController', 'PasswordController', 'SecurityController', 'AppearanceController',
+        'TwoFactorAuthenticationController', 'SessionsController', 'DeleteUserController',
+    ];
+
+    /**
      * Tramos que son una acción sobre el módulo, no un submódulo: productos/create,
      * productos/listar, productos/{id}/detalle.
      */
@@ -462,7 +493,10 @@ class RouteModules
         $words = array_map(fn (string $part) => Str::kebab($part), $parts);
 
         $ignored = [...self::ALWAYS_IGNORED, 'auth', ...array_map('strtolower', (array) $this->config['ignore'])];
-        if (in_array($words[0], $ignored, true) || in_array(implode('-', $words), $ignored, true)) {
+        if (in_array($words[0], $ignored, true) || in_array(implode('-', $words), $ignored, true)
+            || in_array(class_basename($class), self::FRAMEWORK_CONTROLLERS, true)
+            || in_array('auth', array_map('strtolower', explode('\\', $class)), true)
+            || $this->isStarterKitController($class, $namespace)) {
             return [];
         }
 
@@ -568,10 +602,35 @@ class RouteModules
 
     private function isIgnoredUri(string $uri): bool
     {
-        $first = strtolower(explode('/', trim($uri, '/'))[0]);
+        $parts = explode('/', strtolower(trim($uri, '/')));
         $ignored = [...self::ALWAYS_IGNORED, ...array_map('strtolower', (array) $this->config['ignore'])];
 
-        return in_array($first, $ignored, true);
+        return in_array($parts[0], $ignored, true) || $this->isStarterKitUri($parts);
+    }
+
+    /**
+     * settings, settings/profile, settings/password/{id}, profile (Breeze)...
+     *
+     * @param  list<string>  $parts  tramos de la URI en minúsculas
+     */
+    private function isStarterKitUri(array $parts): bool
+    {
+        if ($parts[0] === 'profile') {
+            return true;
+        }
+
+        return $parts[0] === 'settings' && (count($parts) === 1 || in_array($parts[1], self::STARTER_KIT_SETTINGS, true));
+    }
+
+    /** Settings\ProfileController, Settings\SecurityController... o el ProfileController de Breeze. */
+    private function isStarterKitController(string $class, string $namespace): bool
+    {
+        if (! in_array(class_basename($class), self::STARTER_KIT_CONTROLLERS, true)) {
+            return false;
+        }
+
+        return $class === $namespace.'ProfileController'
+            || in_array('settings', array_map('strtolower', explode('\\', $class)), true);
     }
 
     /**
@@ -628,7 +687,7 @@ class RouteModules
         }
 
         $ignored = [...self::ALWAYS_IGNORED, ...array_map('strtolower', (array) $this->config['ignore'])];
-        if (in_array($parts[0], $ignored, true)) {
+        if (in_array($parts[0], $ignored, true) || $this->isStarterKitUri(array_map('strtolower', $parts))) {
             return [];
         }
 

@@ -65,6 +65,8 @@ Hasta entonces el sistema funciona exactamente igual que antes.
 
 ## Qué hace el paquete
 
+**Módulos:** `flags.env` trae `FLAGS_MODULES_BY={!! $by !!}` ({!! ['url' => 'por la dirección: /productos/* es un módulo', 'controller' => 'cada controller es un módulo y sus funciones los submódulos', 'carpeta' => 'la carpeta del controller es el módulo, el controller el submódulo y sus funciones los flags de dentro'][$by] !!}). Se puede cambiar en el `.env` (después, `php artisan config:clear`).
+
 - Detecta los módulos del sistema a partir de sus URL (`/productos/*` → "Módulo productos") y los
   muestra en el portal, **encendidos**. Si en el portal se apaga uno, sus páginas muestran el aviso
   "Función no disponible".
@@ -73,6 +75,9 @@ Hasta entonces el sistema funciona exactamente igual que antes.
   (`VentasController@anular` → "Ventas › Anular"), y se puede apagar una sola función. Si se apaga el
   controller, se apagan todas. Las rutas sin controller no se tocan. Para ver lo detectado:
   `php artisan flags:status --modules`.
+- **Roles:** se buscan solos (Spatie, columna `role`/`perfil`/`rol_id`...). `php artisan flags:status`
+  dice dónde los lee; si no los encuentra, `php artisan flags:roles` busca la columna en la base de
+  datos, deja elegirla y envía los roles al portal (o se escriben: `php artisan flags:roles Admin Cajero`).
 - En el código se pueden usar flags propios: `Flags::enabled('nuevo-reporte')`, el middleware
   `flag:nuevo-reporte` o `@flag('nuevo-reporte') ... @endflag` en Blade. Aparecen solos en el portal.
 - Si el portal no responde, todo sigue funcionando con los valores por defecto.

@@ -130,13 +130,69 @@ const systemTypes: { value: SystemType; label: string }[] = [
 
 const systemType = ref<SystemType>('laravel');
 
+// Cómo se agrupan los módulos: se escribe en el archivo que se descarga.
+type ModulesBy = 'url' | 'pages' | 'controller' | 'carpeta';
+
+const modulesByOptions: Record<
+    SystemType,
+    { value: ModulesBy; label: string; hint: string }[]
+> = {
+    laravel: [
+        {
+            value: 'url',
+            label: 'Por URL',
+            hint: '/productos/* es un módulo.',
+        },
+        {
+            value: 'controller',
+            label: 'Por controller',
+            hint: 'Cada controller es un módulo y sus funciones, submódulos.',
+        },
+        {
+            value: 'carpeta',
+            label: 'Por carpeta',
+            hint: 'La carpeta del controller es el módulo; el controller, el submódulo.',
+        },
+    ],
+    php: [
+        {
+            value: 'pages',
+            label: 'Por páginas',
+            hint: 'Cada página .php es un módulo.',
+        },
+        {
+            value: 'controller',
+            label: 'Por controller',
+            hint: 'Cada controller es un módulo y sus funciones, submódulos.',
+        },
+        {
+            value: 'carpeta',
+            label: 'Por carpeta',
+            hint: 'La carpeta del controller es el módulo; el controller, el submódulo.',
+        },
+    ],
+};
+
+const modulesBy = ref<ModulesBy>('url');
+
+watch(systemType, (type) => {
+    modulesBy.value = modulesByOptions[type][0].value;
+});
+
+const modulesByHint = computed(
+    () =>
+        modulesByOptions[systemType.value].find(
+            (option) => option.value === modulesBy.value,
+        )?.hint ?? '',
+);
+
 const phpRequireLine = "require_once __DIR__ . '/flags.php';";
 const phpPrependCommand =
     'php -d auto_prepend_file=$PWD/flags.php -S localhost:8080';
 
 const envSnippet = computed(() =>
     newToken.value
-        ? `FLAGS_URL=${props.portalUrl}\nFLAGS_TOKEN=${newToken.value.token}\n${newToken.value.hint}`
+        ? `FLAGS_URL=${props.portalUrl}\nFLAGS_TOKEN=${newToken.value.token}\nFLAGS_MODULES_BY=${modulesBy.value}\n${newToken.value.hint}`
         : '',
 );
 
@@ -175,6 +231,7 @@ async function downloadPackage() {
                 body: JSON.stringify({
                     token: newToken.value.token,
                     type: systemType.value,
+                    by: modulesBy.value,
                 }),
             },
         );
@@ -580,6 +637,31 @@ function issueToken(app: Application, token: AppToken) {
                     </Button>
                 </div>
 
+                <div class="grid gap-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="text-muted-foreground"
+                            >¿Cómo agrupar los módulos?</span
+                        >
+                        <Button
+                            v-for="option in modulesByOptions[systemType]"
+                            :key="option.value"
+                            size="sm"
+                            :variant="
+                                modulesBy === option.value
+                                    ? 'default'
+                                    : 'outline'
+                            "
+                            @click="modulesBy = option.value"
+                        >
+                            {{ option.label }}
+                        </Button>
+                    </div>
+                    <p class="text-xs text-muted-foreground">
+                        {{ modulesByHint }} Se puede cambiar después en el
+                        archivo.
+                    </p>
+                </div>
+
                 <div
                     class="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
                 >
@@ -667,6 +749,32 @@ function issueToken(app: Application, token: AppToken) {
 
                     <div class="grid gap-2">
                         <div class="flex items-center justify-between">
+                            <p class="font-medium">
+                                4. Opcional: si en el portal no aparecen los
+                                roles
+                            </p>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                @click="copy('php flags.php roles')"
+                            >
+                                <Copy /> Copiar
+                            </Button>
+                        </div>
+                        <pre
+                            class="overflow-x-auto rounded-md bg-muted p-3 text-xs"
+                        ><code>php flags.php roles</code></pre>
+                        <p class="text-xs text-muted-foreground">
+                            Busca los roles en el código del sistema
+                            (comparaciones con el rol y archivos
+                            <code>.sql</code> de la tabla de roles), pregunta y
+                            los envía. También se pueden escribir:
+                            <code>php flags.php roles Admin 2=Cajero</code>.
+                        </p>
+                    </div>
+
+                    <div class="grid gap-2">
+                        <div class="flex items-center justify-between">
                             <p class="font-medium">Token</p>
                             <Button
                                 size="sm"
@@ -721,6 +829,32 @@ composer require flags-portal/client:@dev</code></pre>
                         La aplicación queda pendiente hasta que un Admin la
                         apruebe aquí.
                     </p>
+
+                    <div class="grid gap-2">
+                        <div class="flex items-center justify-between">
+                            <p class="font-medium">
+                                4. Opcional: si en el portal no aparecen los
+                                roles
+                            </p>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                @click="copy('php artisan flags:roles')"
+                            >
+                                <Copy /> Copiar
+                            </Button>
+                        </div>
+                        <pre
+                            class="overflow-x-auto rounded-md bg-muted p-3 text-xs"
+                        ><code>php artisan flags:roles</code></pre>
+                        <p class="text-xs text-muted-foreground">
+                            Si <code>flags:status</code> dice "Roles: no se
+                            encontró": busca en la base de datos la columna con
+                            el rol, deja elegirla y envía los roles. También se
+                            pueden escribir:
+                            <code>php artisan flags:roles Admin Cajero</code>.
+                        </p>
+                    </div>
                 </template>
             </div>
 

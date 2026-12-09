@@ -33,6 +33,11 @@ use ZipArchive;
  */
 class ApplicationController extends Controller
 {
+    /** Cómo se agrupan los módulos, el primero es el de siempre. */
+    public const LARAVEL_MODES = ['url', 'controller', 'carpeta'];
+
+    public const PHP_MODES = ['pages', 'controller', 'carpeta'];
+
     /**
      * GET /applications
      */
@@ -156,6 +161,8 @@ class ApplicationController extends Controller
         $data = $request->validate([
             'token' => ['required', 'string', 'max:100'],
             'type' => ['nullable', Rule::in(['laravel', 'php'])],
+            // Cómo se agrupan los módulos (ver flags-client/README.md). Cada tipo tiene los suyos.
+            'by' => ['nullable', Rule::in(($request->input('type') === 'php') ? self::PHP_MODES : self::LARAVEL_MODES)],
         ]);
         $token = (string) $data['token'];
         $applicationToken = ApplicationToken::findByToken($token);
@@ -170,8 +177,8 @@ class ApplicationController extends Controller
 
         $url = $this->portalUrl($request);
         $files = ($data['type'] ?? 'laravel') === 'php'
-            ? $this->standaloneClientFiles($source, $application, $environment, $token, $url)
-            : $this->laravelPackageFiles($source, $application, $environment, $token, $url);
+            ? $this->standaloneClientFiles($source, $application, $environment, $token, $url, $data['by'] ?? 'pages')
+            : $this->laravelPackageFiles($source, $application, $environment, $token, $url, $data['by'] ?? 'url');
 
         $zipPath = self::writeZip($files);
 
@@ -229,7 +236,7 @@ class ApplicationController extends Controller
     /**
      * @return array<string, string> ruta dentro del zip => contenido
      */
-    private function laravelPackageFiles(string $source, Application $application, Environment $environment, string $token, string $url): array
+    private function laravelPackageFiles(string $source, Application $application, Environment $environment, string $token, string $url, string $by): array
     {
         $files = [];
         $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($source, RecursiveDirectoryIterator::SKIP_DOTS));
@@ -240,12 +247,16 @@ class ApplicationController extends Controller
             }
         }
 
-        $env = "FLAGS_URL={$url}\nFLAGS_TOKEN={$token}\n".self::environmentHint($environment);
+        $env = "FLAGS_URL={$url}\nFLAGS_TOKEN={$token}\n"
+            ."# Módulos: url (por la dirección), controller (cada controller) o carpeta (carpeta del controller).\n"
+            ."FLAGS_MODULES_BY={$by}\n"
+            .self::environmentHint($environment);
         $files['flags.env'] = $env;
         $files['INSTALAR.md'] = view('applications.install', [
             'application' => $application,
             'environment' => $environment,
             'env' => $env,
+            'by' => $by,
         ])->render();
 
         return $files;
@@ -256,7 +267,7 @@ class ApplicationController extends Controller
      *
      * @return array<string, string>
      */
-    private function standaloneClientFiles(string $source, Application $application, Environment $environment, string $token, string $url): array
+    private function standaloneClientFiles(string $source, Application $application, Environment $environment, string $token, string $url, string $by): array
     {
         $template = @file_get_contents($source.'/standalone/flags.php');
         abort_if($template === false, 500, 'No se encuentra standalone/flags.php en la carpeta flags-client del portal.');
@@ -266,11 +277,13 @@ class ApplicationController extends Controller
                 "'__FLAGS_URL__'" => var_export($url, true),
                 "'__FLAGS_TOKEN__'" => var_export($token, true),
                 "'environment' => 'development'," => "'environment' => ".var_export($environment->key, true).',',
+                "'by' => 'pages'," => "'by' => ".var_export($by, true).',',
             ]),
             'INSTALAR.md' => view('applications.install-php', [
                 'application' => $application,
                 'environment' => $environment,
                 'url' => $url,
+                'by' => $by,
             ])->render(),
         ];
     }

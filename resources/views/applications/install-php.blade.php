@@ -7,6 +7,8 @@ ya puestos. Funciona con cualquier sistema PHP 8.3 o superior, sin Composer ni f
 de ese ambiente. Para instalar el sistema en otro servidor (pruebas, producción) hay que generar en el
 portal el token de ese ambiente y descargar su propio `flags.php`.
 
+**Módulos:** viene puesto `'by' => '{!! $by !!}'` en `CONFIG` ({!! ['pages' => 'cada página es un módulo', 'controller' => 'cada controller es un módulo y sus funciones los submódulos', 'carpeta' => 'la carpeta del controller es el módulo, el controller el submódulo y sus funciones los flags de dentro'][$by] !!}). Se puede cambiar ahí cuando se quiera; abajo se explica cada opción.
+
 ## 1. Copiar flags.php
 
 Copiar `flags.php` en la raíz del sistema, junto a sus otros archivos `.php`.
@@ -121,6 +123,11 @@ Al principio de `flags.php`, en `CONFIG`:
 - `'user'`: clave de `$_SESSION` con el id del usuario. Si no se indica, se busca sola
   (`idUser`, `id_usuario`, `user_id`, `id`, `usuario`...).
 - `'role'`: clave de `$_SESSION` con el rol del usuario, para encender flags solo para ciertos roles.
+  Si no se indica, se busca sola (`rol`, `perfil`, `tipo_usuario`, `id_rol`, `cargo`, `nivel`...), también
+  **dentro** de los datos del usuario: `$_SESSION['usuario']['rol']`, `$_SESSION['user']->perfil`... Lo
+  mismo con el id, el email y el nombre. Si en el portal no aparecen los roles, `php flags.php roles`
+  los busca en el código (comparaciones con el rol y volcados `.sql` de la tabla de roles), los envía y
+  ofrece guardar aquí la clave. También se pueden escribir: `php flags.php roles Administrador 2=Cajero`.
 - `'ignore'`: páginas que no son un módulo, por ejemplo `['chart']` para archivos que usan
   varias pantallas.
 - `'map'`: páginas que van a un módulo concreto, por ejemplo `['generar' => 'venta']`.

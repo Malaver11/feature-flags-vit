@@ -3,6 +3,7 @@
 namespace FlagsPortal\Client;
 
 use FlagsPortal\Client\Console\FlagsCheckCommand;
+use FlagsPortal\Client\Console\FlagsRolesCommand;
 use FlagsPortal\Client\Console\FlagsStatusCommand;
 use FlagsPortal\Client\Http\DisabledResponse;
 use FlagsPortal\Client\Http\Middleware\AnnounceUpcoming;
@@ -51,7 +52,7 @@ class FlagsServiceProvider extends ServiceProvider
         Blade::if('flag', fn (string $key, ?bool $default = null) => app(FlagsClient::class)->enabled($key, $default));
 
         if ($this->app->runningInConsole()) {
-            $this->commands([FlagsStatusCommand::class, FlagsCheckCommand::class]);
+            $this->commands([FlagsStatusCommand::class, FlagsCheckCommand::class, FlagsRolesCommand::class]);
         }
 
         $this->guardModules();

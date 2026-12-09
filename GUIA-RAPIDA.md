@@ -39,7 +39,8 @@ zip de conexión lleva esa IP. También se puede fijar en el `.env` del portal:
 
 1. En el portal: **Aplicaciones → Nueva aplicación**, elegir el ambiente (normalmente Desarrollo).
 2. El portal muestra el token **una sola vez**. En esa misma ventana: **Descargar archivos de conexión**,
-   eligiendo *Laravel* o *PHP sin framework*.
+   eligiendo *Laravel* o *PHP sin framework* y cómo agrupar los módulos (*por URL* o *por páginas*, *por
+   controller* o *por carpeta*, ver la sección 4). El archivo ya viene con esa opción puesta.
 3. El zip trae un `INSTALAR.md` con los pasos exactos y la URL y el token ya puestos.
 
 Si se cierra la ventana sin descargar, hay que generar un token nuevo para volver a bajar el zip.
@@ -150,6 +151,7 @@ En **Feature Flags**, el botón **Encendidos y apagados** muestra el estado real
 | La descarga del zip da error | Falta la carpeta `flags-client` o permisos | El mensaje lo dice; detalle en `storage/logs/laravel.log` del portal |
 | Los módulos no aparecen | Aún no se visitó ninguna página o falta aprobar | Visitar una página o ejecutar `flags:status`, y aprobar en el portal |
 | Con modo controller sigue leyendo todo (URL, páginas) | La configuración está en caché o el modo no está puesto | `php artisan config:clear` y `flags:status --modules`; en PHP, `'by' => 'controller'` en `flags.php` |
+| En el portal no salen los roles del sistema | No se encontró dónde guarda el rol | Laravel: `php artisan flags:roles` (busca la columna y deja elegir); PHP: `php flags.php roles` (los busca en el código). O escribirlos: `flags:roles Admin Cajero` |
 | Una función apagada sigue funcionando (PHP sin framework) | No se reconoce el controller en la URL | Ajustar `controller_param` / `action_param`, o llamar a `Flags::controller()` en el router |
 
 Si el portal está caído, los sistemas conectados siguen funcionando con sus valores por defecto.

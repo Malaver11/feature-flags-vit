@@ -27,6 +27,7 @@ class FlagsStatusCommand extends Command
             $modules->mode() === 'carpeta' => count($modules->detect()).' detectados, por carpeta y controller (FLAGS_MODULES_BY=carpeta)',
             default => count($modules->detect()).' detectados por URL (para usar los controllers: FLAGS_MODULES_BY=controller o carpeta)',
         });
+        $this->line('Roles:    '.$flags->roleSource());
         if ($modules->enabled()) {
             $menu = $modules->menu(true);
             $this->line('Menú:     '.($menu['controllers'] || $menu['uris']
