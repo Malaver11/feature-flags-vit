@@ -188,14 +188,7 @@ class AuditLogController extends Controller
      */
     private function revertTarget(AuditLog $log): ?array
     {
-        $application = $log->feature->application;
-
-        if ($log->result !== AuditLog::RESULT_APPLIED || $log->old_value === null || $application->trashed()
-            || $log->feature->trashed() || $log->feature->isArchived()) {
-            return null;
-        }
-
-        return $this->flagValue($log->old_value, $application);
+        return $log->revertTarget();
     }
 
     /**

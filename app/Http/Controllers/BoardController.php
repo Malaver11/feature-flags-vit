@@ -7,8 +7,11 @@ use App\Models\AuditLog;
 use App\Models\ChangeRequest;
 use App\Models\ChangeRequestItem;
 use App\Models\Environment;
+use App\Models\EnvironmentFeature;
+use App\Models\Feature;
 use App\Models\ScheduledChange;
 use App\Models\User;
+use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -18,8 +21,11 @@ use Inertia\Response;
 /**
  * Tablero Kanban: el recorrido de cada cambio de un flag en una sola vista
  * (Propuesto → Programado → Aplicado, o Rechazado / Revertido).
- * Solo lectura: no tiene tablas propias, junta lo que ya guardan Aprobaciones,
- * los cambios programados y el historial. Las acciones siguen en sus páginas.
+ * No tiene tablas propias: junta lo que ya guardan Aprobaciones, los cambios
+ * programados y el historial. Arrastrar una tarjeta es un atajo de las acciones de
+ * esas páginas (aprobar, rechazar, cancelar, volver atrás): cada tarjeta dice cuáles
+ * puede hacer quien mira ('actions') y la acción la hace el mismo endpoint de siempre,
+ * con sus permisos y sus reglas.
  */
 class BoardController extends Controller
 {
@@ -30,11 +36,13 @@ class BoardController extends Controller
     public const DONE_LIMIT = 10;
 
     /**
-     * GET /board?application=tienda&environment=production&user=2&days=30
+     * GET /board?application=tienda&environment=production&user=2&days=30&q=checkout
      */
     public function __invoke(Request $request): Response
     {
+        $viewer = $request->user();
         $filters = $request->validate([
+            'q' => ['nullable', 'string', 'max:100'], // buscador: flag, motivo, persona, aplicación o #número
             'application' => ['nullable', 'string'], // key; también las eliminadas
             'environment' => ['nullable', 'string'],
             'user' => ['nullable', 'integer'],
@@ -45,6 +53,20 @@ class BoardController extends Controller
         $application = $filters['application'] ?? null;
         $environment = $filters['environment'] ?? null;
         $user = $filters['user'] ?? null;
+
+        // Buscador: sin distinguir mayúsculas ni el % y _ de LIKE. "#12" o "12" busca también el número.
+        $search = trim((string) ($filters['q'] ?? ''));
+        $like = $search === '' ? null : '%'.addcslashes($search, '%_\\').'%';
+        $number = preg_match('/^#?(\d{1,9})$/', $search, $m) ? (int) $m[1] : null;
+        // Aplicación o flag cuyo nombre o key contiene lo buscado (también los eliminados).
+        $named = function (string $relation) use ($like): Closure {
+            return fn (Builder $q) => $q->whereHas($relation, function (Builder $related) use ($like) {
+                /** @var Builder<Application|Feature> $related */
+                $related->withTrashed()->where(fn (Builder $w) => $w->where('name', 'ilike', $like)->orWhere('key', 'ilike', $like));
+            });
+        };
+        $matchesApp = $named;
+        $matchesFeature = $named;
 
         // ---- Propuesto y Rechazado: propuestas de Aprobaciones ----
         $proposals = fn (string $status) => ChangeRequest::where('status', $status)
@@ -58,7 +80,13 @@ class BoardController extends Controller
             // La persona puede ser quien propuso o quien decidió.
             ->when($user, fn (Builder $q, $id) => $q->where(
                 fn (Builder $who) => $who->where('requested_by', $id)->orWhere('decided_by', $id),
-            ));
+            ))
+            ->when($like, fn (Builder $q) => $q->where(fn (Builder $w) => $w
+                ->where('reason', 'ilike', $like)
+                ->orWhereRelation('requester', 'name', 'ilike', $like)
+                ->orWhere($matchesApp('application'))
+                ->orWhere($matchesFeature('items.state.featureWithTrashed'))
+                ->when($number, fn (Builder $n, $id) => $n->orWhere('id', $id))));
 
         $proposalCard = fn (ChangeRequest $change) => [
             'id' => "cr-{$change->id}",
@@ -78,6 +106,13 @@ class BoardController extends Controller
                 : null,
             'time' => ($change->decided_at ?? $change->created_at)->diffForHumans(),
             'link' => 'approvals',
+            'ref' => $change->id,
+            // Lo que puede hacer quien mira al arrastrarla (mismas reglas que Aprobaciones).
+            'actions' => array_keys(array_filter([
+                'approve' => $viewer->can('decide', $change),
+                'reject' => $viewer->can('decide', $change),
+                'cancel' => $viewer->can('cancel', $change),
+            ])),
         ];
 
         $proposed = $proposals(ChangeRequest::STATUS_PENDING)->oldest()->get();
@@ -92,11 +127,16 @@ class BoardController extends Controller
             ))
             ->when($environment, fn (Builder $q, $key) => $q->whereRelation('state.environment', 'key', $key))
             ->when($user, fn (Builder $q, $id) => $q->where('user_id', $id))
+            ->when($like, fn (Builder $q) => $q->where(fn (Builder $w) => $w
+                ->where('reason', 'ilike', $like)
+                ->orWhereRelation('user', 'name', 'ilike', $like)
+                ->orWhere($matchesApp('state.feature.application'))
+                ->orWhere($matchesFeature('state.feature'))))
             ->orderBy('run_at')
             ->orderBy('id')
             ->get()
             ->groupBy(fn (ScheduledChange $change) => ($change->batch_id ?? "s{$change->id}").'|'.$change->run_at->timestamp)
-            ->map(function (Collection $group) {
+            ->map(function (Collection $group) use ($viewer) {
                 /** @var ScheduledChange $first */
                 $first = $group->first();
                 $app = $first->state->feature->application;
@@ -123,6 +163,10 @@ class BoardController extends Controller
                     'time' => $first->run_at->diffForHumans(),
                     'link' => 'flags',
                     'link_app' => $app->trashed() ? null : $app->key,
+                    'ref' => $first->id,
+                    // Los de una misma vez (batch) se cancelan juntos, como en Feature Flags.
+                    'group' => $first->batch_id !== null,
+                    'actions' => $group->contains(fn (ScheduledChange $c) => $viewer->can('update', $c->state)) ? ['cancel'] : [],
                 ];
             })
             ->values();
@@ -137,27 +181,50 @@ class BoardController extends Controller
             ))
             ->when($environment, fn (Builder $q, $key) => $q->whereRelation('environment', 'key', $key))
             ->when($user, fn (Builder $q, $id) => $q->where('user_id', $id))
+            ->when($like, fn (Builder $q) => $q->where(fn (Builder $w) => $w
+                ->where('reason', 'ilike', $like)
+                ->orWhereRelation('user', 'name', 'ilike', $like)
+                ->orWhere($matchesApp('feature.application'))
+                ->orWhere($matchesFeature('feature'))
+                ->when($number, fn (Builder $n, $id) => $n->orWhere('id', $id))))
             ->latest('created_at')
             ->latest('id');
 
-        $logCard = fn (AuditLog $log) => [
-            'id' => "al-{$log->id}",
-            'title' => "#{$log->id} · {$log->feature->application->displayName()}",
-            'environment' => $log->environment->name,
-            'user' => $log->user->name,
-            'reason' => $log->reason,
-            'role_labels' => (object) $log->feature->application->roles(),
-            'items' => [[
-                'feature' => $log->feature->displayName(),
-                'feature_key' => $log->feature->key,
-                'old_value' => $log->old_value,
-                'new_value' => $log->new_value,
-            ]],
-            'note' => $log->reverts_id ? "Deshace el cambio #{$log->reverts_id}" : null,
-            'time' => $log->created_at->diffForHumans(),
-            'link' => 'audit',
-            'link_feature' => $log->feature_id,
-        ];
+        $logCard = function (AuditLog $log) use ($viewer) {
+            // Volver atrás: la misma regla que el Historial (algo que cambiar y permiso en ese ambiente).
+            $target = $log->reverts_id === null ? $log->revertTarget() : null;
+            $state = $target === null ? null : EnvironmentFeature::where('feature_id', $log->feature_id)
+                ->where('environment_id', $log->environment_id)->first();
+            $current = $state?->snapshot($log->feature->application);
+            $canRevert = $state !== null && $current !== $target && $viewer->can('update', $state);
+
+            return [
+                'id' => "al-{$log->id}",
+                'title' => "#{$log->id} · {$log->feature->application->displayName()}",
+                'environment' => $log->environment->name,
+                'user' => $log->user->name,
+                'reason' => $log->reason,
+                'role_labels' => (object) $log->feature->application->roles(),
+                'items' => [[
+                    'feature' => $log->feature->displayName(),
+                    'feature_key' => $log->feature->key,
+                    'old_value' => $log->old_value,
+                    'new_value' => $log->new_value,
+                ]],
+                'note' => $log->reverts_id ? "Deshace el cambio #{$log->reverts_id}" : null,
+                'time' => $log->created_at->diffForHumans(),
+                'link' => 'audit',
+                'link_feature' => $log->feature_id,
+                'ref' => $log->id,
+                'actions' => $canRevert ? ['revert'] : [],
+                // Para el diálogo de volver atrás: cómo está ahora y cómo quedará.
+                'revert' => $canRevert ? [
+                    'current' => $current,
+                    'target' => $target,
+                    'changed_since' => $current !== EnvironmentFeature::normalizeValue((array) $log->new_value, $log->feature->application),
+                ] : null,
+            ];
+        };
 
         // total: cuántas hay en realidad (el número de la columna), aunque se muestren menos.
         $column = fn (Collection $cards, int $limit, ?int $total = null) => [

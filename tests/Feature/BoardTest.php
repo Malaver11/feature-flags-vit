@@ -150,4 +150,77 @@ class BoardTest extends TestCase
 
         $this->actingAs($developer)->get('/board?days=5')->assertSessionHasErrors('days');
     }
+
+    public function test_search_finds_by_flag_reason_person_or_number(): void
+    {
+        $proposal = $this->propose('Subir el checkout nuevo');
+        $developer = $this->user('developer@example.com');
+
+        $this->actingAs($developer)->get('/board?q=CHECKOUT')
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('columns.proposed.cards', 1)
+                ->where('filters.q', 'CHECKOUT'));
+
+        // Nada habla de "zanahoria".
+        $this->actingAs($developer)->get('/board?q=zanahoria')
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('columns.proposed.cards', 0)
+                ->has('columns.applied.cards', 0));
+
+        // Por persona y por número de la propuesta.
+        $this->actingAs($developer)->get('/board?q=diego')
+            ->assertInertia(fn (Assert $page) => $page->has('columns.proposed.cards', 1));
+        $this->actingAs($developer)->get('/board?q=%23'.$proposal->id)
+            ->assertInertia(fn (Assert $page) => $page->where('columns.proposed.cards.0.ref', $proposal->id));
+
+        // El % no es un comodín: se busca tal cual.
+        $this->actingAs($developer)->get('/board?q=%25')
+            ->assertInertia(fn (Assert $page) => $page->has('columns.proposed.cards', 0));
+    }
+
+    public function test_each_card_says_what_the_viewer_can_do_when_dragging_it(): void
+    {
+        $this->propose();
+        $this->editFlag($this->user('release@example.com'), 'new-checkout', 'production', [
+            'enabled' => false, 'percentage' => 25, 'reason' => 'Falla el cobro',
+        ])->assertSessionHasNoErrors();
+
+        // Release Manager: aprueba o rechaza la propuesta de producción y puede volver atrás.
+        $this->actingAs($this->user('release@example.com'))->get('/board')
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('columns.proposed.cards.0.actions', ['approve', 'reject'])
+                ->where('columns.applied.cards.0.actions', ['revert'])
+                ->where('columns.applied.cards.0.revert.current.enabled', false)
+                ->where('columns.applied.cards.0.revert.target.enabled', true));
+
+        // Quien la propuso solo puede retirarla; en producción no puede volver atrás.
+        $this->actingAs($this->user('developer@example.com'))->get('/board')
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('columns.proposed.cards.0.actions', ['cancel'])
+                ->where('columns.applied.cards.0.actions', [])
+                ->where('columns.applied.cards.0.revert', null));
+
+        // Viewer: nada se arrastra.
+        $this->actingAs($this->user('viewer@example.com'))->get('/board')
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('columns.proposed.cards.0.actions', [])
+                ->where('columns.applied.cards.0.actions', []));
+    }
+
+    public function test_scheduled_cards_can_be_cancelled_by_who_can_change_that_environment(): void
+    {
+        $this->actingAs($this->user('developer@example.com'))
+            ->post('/flags/tienda/dark-mode/development/schedule', [
+                'enabled' => true,
+                'run_at' => now()->addHour()->toIso8601String(),
+                'reason' => 'Probar el modo oscuro',
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->actingAs($this->user('developer@example.com'))->get('/board')
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('columns.scheduled.cards.0.actions', ['cancel']));
+        $this->actingAs($this->user('viewer@example.com'))->get('/board')
+            ->assertInertia(fn (Assert $page) => $page->where('columns.scheduled.cards.0.actions', []));
+    }
 }

@@ -144,4 +144,23 @@ class AuditLog extends Model
     {
         return $this->belongsTo(self::class, 'reverts_id');
     }
+
+    /**
+     * El estado al que se vuelve con "Volver atrás" (el "antes" de este registro), o null si
+     * no se puede: intentos rechazados, flags archivados o eliminados y de aplicaciones
+     * eliminadas. Lo usan el Historial y el Tablero. Necesita cargado feature.application.
+     *
+     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}|null
+     */
+    public function revertTarget(): ?array
+    {
+        $application = $this->feature->application;
+
+        if ($this->result !== self::RESULT_APPLIED || $this->old_value === null || $application->trashed()
+            || $this->feature->trashed() || $this->feature->isArchived()) {
+            return null;
+        }
+
+        return EnvironmentFeature::normalizeValue($this->old_value, $application);
+    }
 }
