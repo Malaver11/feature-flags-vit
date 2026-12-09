@@ -121,6 +121,12 @@ namespace FlagsPortal {
         // base de datos no se puede leer así: entonces solo cuenta 'by'. false = no leer el menú.
         'menu' => true,
 
+        // Nunca quedan submódulos invertidos ("Reportes › Ventas" y "Ventas › Reportes"): cada par de
+        // nombres tiene un solo orden. Manda el menú; si no lo ordena, la mayoría de las páginas o
+        // carpetas; si empatan, arriba el nombre que agrupa más cosas, y si no, el alfabético.
+        // false = cada página como la deja su fuente (php flags.php avisa de las inversiones).
+        'majority' => true,
+
         // Solo con 'controller' o 'carpeta', y casi nunca hace falta: nombre del parámetro de la
         // URL con el controller y con la función, si se quiere que SOLO se mire ese.
         // null = se averigua solo (ver 'by').
@@ -257,6 +263,12 @@ namespace FlagsPortal {
 
         /** Flags y roles que el portal no conoce, para informarle al terminar. */
         private static $pending = ['flags' => [], 'roles' => []];
+
+        /** De dónde sale cada módulo (menú, página, carpeta, controller, función): key => [fuente => true]. */
+        private static $origins = [];
+
+        /** Votos de cada par de nombres y cómo los escribe el menú (ver directions()). */
+        private static $order = null;
 
         /** Flags consultados en esta petición que no se informaron en la última hora. */
         private static $used = [];
@@ -397,22 +409,12 @@ namespace FlagsPortal {
                 }
             }
 
-            $modules = [];
-            $parent = null;
-            foreach ($levels as $i => $words) {
-                $key = self::PREFIX.implode('-', $i === 0 ? $words : array_merge($levels[0], $words));
-                $modules[$key] = [
-                    'key' => $key,
-                    'name' => $i === 0
-                        ? 'Módulo '.implode(' ', $words)
-                        : 'Submódulo '.implode(' ', $levels[0]).' › '.implode(' ', $words),
-                    'default' => true,
-                    'parent' => $parent,
-                ];
-                $parent = $key;
-            }
+            $real = realpath($script) ?: $script;
+            $page = strpos($real, __DIR__.'/') === 0 ? substr($real, strlen(__DIR__) + 1) : basename($real);
 
-            return $modules;
+            return self::buildLevels(array_map(function ($words) use ($page) {
+                return ['words' => $words, 'label' => implode(' ', $words), 'source' => 'página '.$page];
+            }, $levels));
         }
 
         /**
@@ -793,6 +795,7 @@ HTML;
         public static function scan(): array
         {
             self::menu(true);
+            self::directions(true);
             if (self::byController()) {
                 return self::scanControllers();
             }
@@ -863,7 +866,7 @@ HTML;
 
             $modules = array_map(function (array $module) {
                 sort($module['pages']);
-                $module['description'] = substr('Páginas: '.implode(', ', $module['pages']), 0, 1000);
+                $module['description'] = substr(self::menuNote($module['key']).'Páginas: '.implode(', ', $module['pages']), 0, 1000);
                 unset($module['pages']);
 
                 return $module;
@@ -988,12 +991,22 @@ HTML;
             $print = function ($parent, int $depth) use (&$print, $modules) {
                 foreach ($modules as $key => $module) {
                     if (($module['parent'] ?? null) === $parent) {
-                        echo ($depth === 0 ? '  ' : str_repeat('   ', $depth).' └─ ')."{$module['name']}  ({$key})\n";
+                        $from = self::origins($key);
+                        echo ($depth === 0 ? '  ' : str_repeat('   ', $depth).' └─ ')."{$module['name']}  ({$key})"
+                            .($from ? '  ← '.implode('; ', array_slice($from, 0, 3)).(count($from) > 3 ? '; …' : '') : '')."\n";
                         $print($key, $depth + 1);
                     }
                 }
             };
             $print(null, 0);
+            if ($modules) {
+                echo "  (← de dónde sale: menú «título», página, carpeta, controller o función del código)\n";
+            }
+            foreach (self::inversions($modules) as $pair) {
+                echo 'Posible inversión: «'.self::modulePath($modules[$pair[0]]).'» y «'.self::modulePath($modules[$pair[1]])
+                    ."» tienen los mismos nombres al revés. Mira de dónde sale cada uno: casi siempre el menú agrupa de una forma\n"
+                    ."y las páginas o las carpetas del código de la otra.\n";
+            }
             if (CONFIG['flags']) {
                 echo 'Declarados en CONFIG: '.count(CONFIG['flags'])." flags o módulos.\n";
             }
@@ -1460,7 +1473,7 @@ HTML;
                 $modules[$key]['description'] = trim('Carpeta con los controllers '.implode(', ', $classes).'. '.$modules[$key]['description']);
             }
             foreach ($modules as $key => $module) {
-                $modules[$key]['description'] = substr($module['description'], 0, 1000);
+                $modules[$key]['description'] = substr(self::menuNote($key).$module['description'], 0, 1000);
             }
 
             // Primero los de arriba: si hay que recortar, que nada quede sin su padre.
@@ -1498,11 +1511,11 @@ HTML;
             } else {
                 $folder = self::byFolder() ? ($controller['folder'] ?? null) : null;
                 if ($folder) {
-                    $levels[] = ['words' => $folder, 'label' => ucfirst(implode(' ', $folder))];
+                    $levels[] = ['words' => $folder, 'label' => ucfirst(implode(' ', $folder)), 'source' => 'carpeta '.dirname($controller['file']).'/'];
                 }
                 // ventas/VentasController.php: el controller es la propia carpeta.
                 if (! $folder || self::singularWords($folder) !== self::singularWords($controller['words'])) {
-                    $levels[] = ['words' => $controller['words'], 'label' => $controller['label']];
+                    $levels[] = ['words' => $controller['words'], 'label' => $controller['label'], 'source' => 'controller '.$controller['class'].' ('.$controller['file'].')'];
                 }
             }
             if ($method !== null && (CONFIG['submodules'] ?? true)) {
@@ -1512,6 +1525,7 @@ HTML;
                     'words' => $words,
                     'label' => $menu['functions'][$controller['class'].'::'.$method]
                         ?? self::METHOD_LABELS[$group ?? strtolower($method)] ?? ucfirst(implode(' ', $words)),
+                    'source' => 'función '.$controller['class'].'::'.$method,
                 ];
             }
 
@@ -1527,6 +1541,7 @@ HTML;
          */
         private static function buildLevels(array $levels): array
         {
+            $levels = self::orient($levels);
             $modules = [];
             $words = [];
             $labels = [];
@@ -1541,17 +1556,231 @@ HTML;
                     'default' => true,
                     'parent' => $parent,
                 ];
+                if (isset($level['source'])) {
+                    self::$origins[$key][$level['source']] = true;
+                }
                 $parent = $key;
             }
 
             return $modules;
         }
 
+        /** "Reportes" -> "reporte", "Notas de crédito" -> "nota-de-credito" (sin tildes ni plurales). */
+        private static function normalize(string $label): string
+        {
+            return implode('-', array_map(function ($word) {
+                return self::singular($word);
+            }, self::words(strtr($label, self::ACCENTS))));
+        }
+
+        /**
+         * Pone el módulo y el submódulo en el orden de la mayoría: si el menú agrupa
+         * "Reportes › Ventas" y la página ventas/reportes.php dice lo contrario, se le da la
+         * vuelta (con los nombres como los escribe el menú) para que todo vaya en el mismo
+         * sentido. Las funciones de un controller siempre quedan abajo.
+         */
+        private static function orient(array $levels): array
+        {
+            if (! (CONFIG['majority'] ?? true) || count($levels) < 2) {
+                return $levels;
+            }
+            foreach ([0, 1] as $i) {
+                if (strpos($levels[$i]['source'] ?? '', 'función ') === 0) {
+                    return $levels;
+                }
+            }
+            $order = self::directions();
+            list($keep, $reason) = self::order(self::normalize($levels[0]['label']), self::normalize($levels[1]['label']));
+            if ($keep) {
+                return $levels;
+            }
+
+            $source = ($levels[1]['source'] ?? 'código')." (se le dio la vuelta: {$reason})";
+            $swapped = [$levels[1], $levels[0]];
+            // Si el par girado es una opción del menú, con sus nombres ("venta" de la página ->
+            // "Ventas"), para que vaya al mismo módulo. Si no, como en las demás páginas.
+            $inMenu = isset($order['menu'][self::normalize($swapped[0]['label']).'|'.self::normalize($swapped[1]['label'])]);
+            foreach ($swapped as $i => $level) {
+                $spelling = $inMenu ? ($order['spelling'][self::normalize($level['label'])] ?? null) : null;
+                if ($spelling !== null) {
+                    $level['words'] = $spelling['words'];
+                    $level['label'] = $spelling['label'];
+                }
+                $level['source'] = $source;
+                $swapped[$i] = $level;
+            }
+
+            return array_merge($swapped, array_slice($levels, 2));
+        }
+
+        /**
+         * ¿El par va en este orden ($parent › $child)? Cada par tiene un solo orden en todo el
+         * sistema, así que nunca quedan "Reportes › Ventas" y "Ventas › Reportes" a la vez:
+         * 1. lo que diga el menú, haya las páginas que haya; 2. si no, la mayoría del código
+         * (páginas y carpetas); 3. si empatan, arriba el nombre más general (el que agrupa más
+         * cosas); 4. y si no, el orden alfabético. Un par que solo aparece en un sentido no se toca.
+         *
+         * @return array [¿se deja así?, por qué se le da la vuelta]
+         */
+        private static function order(string $parent, string $child): array
+        {
+            $order = self::directions();
+            foreach (['menu' => 'el menú', 'code' => 'el código'] as $bucket => $who) {
+                $kept = $order[$bucket][$parent.'|'.$child] ?? 0;
+                $reversed = $order[$bucket][$child.'|'.$parent] ?? 0;
+                if ($kept !== $reversed) {
+                    return [$kept > $reversed, "{$who} lo ordena al revés, {$reversed} votos contra {$kept}"];
+                }
+            }
+            if (! isset($order['menu'][$child.'|'.$parent]) && ! isset($order['code'][$child.'|'.$parent])) {
+                return [true, ''];
+            }
+            $partners = function ($name) use ($order) {
+                return count($order['partners'][$name] ?? []);
+            };
+            if ($partners($parent) !== $partners($child)) {
+                return [$partners($parent) > $partners($child), "empate: «{$child}» agrupa más cosas que «{$parent}»"];
+            }
+
+            return [strcmp($parent, $child) <= 0, 'empate: por orden alfabético'];
+        }
+
+        /**
+         * Votos de cada par de nombres en cada sentido, del menú ('menu', 3 por opción) y del
+         * código ('code', 1 por página o controller), con qué nombres va cada uno ('partners')
+         * y cómo escribe el menú cada nombre ('spelling'). Se guarda 5 minutos.
+         */
+        private static function directions(bool $fresh = false): array
+        {
+            if (self::$order !== null && ! $fresh) {
+                return self::$order;
+            }
+            $empty = ['menu' => [], 'code' => [], 'partners' => [], 'spelling' => []];
+            $cached = $fresh ? null : self::cacheGet('order:v2');
+            if (is_array($cached) && isset($cached['menu'], $cached['code'], $cached['partners'], $cached['spelling'])) {
+                return self::$order = $cached;
+            }
+
+            // Mientras se cuentan, sin orden (el menú y las páginas se leen como vienen).
+            self::$order = $empty;
+            $votes = $empty;
+            $spelling = [];
+            $add = function (array $names, int $weight, $bucket = 'code') use (&$votes) {
+                $names = array_values(array_filter(array_map(function ($name) {
+                    return self::normalize((string) $name);
+                }, $names)));
+                for ($i = 0; $i + 1 < count($names); $i++) {
+                    $a = $names[$i];
+                    $b = $names[$i + 1];
+                    if ($a !== $b) {
+                        $votes[$bucket][$a.'|'.$b] = ($votes[$bucket][$a.'|'.$b] ?? 0) + $weight;
+                        $votes['partners'][$a][$b] = true;
+                        $votes['partners'][$b][$a] = true;
+                    }
+                }
+            };
+
+            $menu = self::menu();
+            foreach (array_merge(array_values($menu['pages']), array_values($menu['controllers'])) as $labels) {
+                $add($labels, 3, 'menu');
+                foreach ($labels as $label) {
+                    $spelling[self::normalize((string) $label)] = $spelling[self::normalize((string) $label)]
+                        ?? ['words' => self::words(strtr((string) $label, self::ACCENTS)), 'label' => (string) $label];
+                }
+            }
+
+            if (self::byController()) {
+                foreach (self::controllers() as $controller) {
+                    if (! empty($controller['folder'])) {
+                        $add([implode(' ', $controller['folder']), $controller['label']], 1);
+                    }
+                }
+            } elseif (! self::isLaravel()) {
+                $iterator = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
+                    new \RecursiveDirectoryIterator(__DIR__, \FilesystemIterator::SKIP_DOTS),
+                    function (\SplFileInfo $file) {
+                        return self::walkable($file);
+                    }
+                ));
+                $count = 0;
+                foreach ($iterator as $file) {
+                    if (strtolower($file->getExtension()) !== 'php' || $file->getRealPath() === __FILE__ || ++$count > 3000) {
+                        continue;
+                    }
+                    $add(array_map(function ($words) {
+                        return implode(' ', $words);
+                    }, self::moduleWords((string) $file->getRealPath())), 1);
+                }
+            }
+
+            $votes['spelling'] = $spelling;
+            self::$order = $votes;
+            self::cachePut('order:v2', self::$order, 300);
+
+            return self::$order;
+        }
+
+        /** De dónde sale un módulo: ['menú «Ventas»', 'página ventas/facturas.php']. */
+        private static function origins(string $key): array
+        {
+            return array_keys(self::$origins[$key] ?? []);
+        }
+
+        /** "Sale del menú: «Ventas». " para la descripción en el portal, o "" si no sale del menú. */
+        private static function menuNote(string $key): string
+        {
+            $menu = array_values(array_filter(self::origins($key), function ($origin) {
+                return strpos($origin, 'menú ') === 0;
+            }));
+
+            return $menu ? 'Sale del menú: '.implode(', ', array_map(function ($origin) {
+                return substr($origin, strlen('menú '));
+            }, $menu)).'. ' : '';
+        }
+
+        /** "Submódulo Reportes › Ventas" -> "Reportes › Ventas" */
+        private static function modulePath(array $module): string
+        {
+            return (string) preg_replace('/^(Sub)?[mM]ódulo /u', '', $module['name']);
+        }
+
+        /**
+         * Submódulos invertidos: el mismo par de nombres en los dos sentidos ("Reportes › Ventas"
+         * y "Ventas › Reportes"). Pares de keys.
+         */
+        private static function inversions(array $modules): array
+        {
+            $normalize = function (string $label): string {
+                return implode('-', self::singularWords(self::words(strtr($label, self::ACCENTS))));
+            };
+            $pairs = [];
+            $paths = [];
+            foreach ($modules as $key => $module) {
+                $path = explode(' › ', self::modulePath($module));
+                if (count($path) >= 2) {
+                    $a = $normalize($path[count($path) - 2]);
+                    $b = $normalize($path[count($path) - 1]);
+                    $paths[$key] = [$a, $b];
+                    $pairs[$a.'|'.$b][] = $key;
+                }
+            }
+            $found = [];
+            foreach ($paths as $key => $path) {
+                foreach ($pairs[$path[1].'|'.$path[0]] ?? [] as $other) {
+                    if ($key < $other) {
+                        $found[] = [$key, $other];
+                    }
+                }
+            }
+
+            return $found;
+        }
+
         /** Títulos del menú como niveles: "Facturación" -> words ['facturacion']. */
         private static function labelLevels(array $labels): array
         {
             return array_map(function ($label) {
-                return ['words' => self::words(strtr((string) $label, self::ACCENTS)), 'label' => (string) $label];
+                return ['words' => self::words(strtr((string) $label, self::ACCENTS)), 'label' => (string) $label, 'source' => 'menú «'.$label.'»'];
             }, $labels);
         }
 

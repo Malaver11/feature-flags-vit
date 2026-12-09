@@ -39,15 +39,23 @@ class FlagsStatusCommand extends Command
         }
         if ($this->option('modules')) {
             $detected = $modules->detect();
-            $print = function (?string $parent, int $depth) use (&$print, $detected) {
+            $origins = $modules->origins();
+            $print = function (?string $parent, int $depth) use (&$print, $detected, $origins) {
                 foreach ($detected as $module) {
                     if ($module['parent'] === $parent) {
-                        $this->line(($depth === 0 ? '  ' : str_repeat('   ', $depth).' └─ ').$module['name'].'  ('.$module['key'].')');
+                        $from = $origins[$module['key']] ?? [];
+                        $this->line(($depth === 0 ? '  ' : str_repeat('   ', $depth).' └─ ').$module['name'].'  ('.$module['key'].')'
+                            .($from ? '  ← '.implode('; ', array_slice($from, 0, 3)).(count($from) > 3 ? '; …' : '') : ''));
                         $print($module['key'], $depth + 1);
                     }
                 }
             };
             $print(null, 0);
+            $this->line('  (← de dónde sale: menú «título», URL /tramo, carpeta, controller o función del código)');
+            foreach ($modules->inversions() as [$a, $b]) {
+                $this->warn("Posible inversión: «{$this->path($detected, $a)}» y «{$this->path($detected, $b)}» tienen los mismos nombres al revés. "
+                    .'Mira de dónde sale cada uno: casi siempre el menú agrupa de una forma y la URL o las carpetas de la otra.');
+            }
         }
         $this->line('');
 
@@ -90,5 +98,15 @@ class FlagsStatusCommand extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /**
+     * "Submódulo Reportes › Ventas" -> "Reportes › Ventas"
+     *
+     * @param  array<string, array{name: string}>  $detected
+     */
+    private function path(array $detected, string $key): string
+    {
+        return (string) preg_replace('/^(Sub)?[mM]ódulo /u', '', $detected[$key]['name'] ?? $key);
     }
 }

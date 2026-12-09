@@ -87,6 +87,12 @@ return [
         // Carpetas donde buscar el menú. null = las vistas del sistema (config/view.php).
         'menu_views' => null,
 
+        // Nunca quedan submódulos invertidos ("Reportes › Ventas" y "Ventas › Reportes"): cada par
+        // de nombres tiene un solo orden. Manda el menú; si no lo ordena, la mayoría del código (nombre
+        // de la ruta 2, URL y carpetas 1); si empatan, arriba el nombre que agrupa más cosas, y si no, el
+        // alfabético. false = cada ruta como la deja su fuente (flags:status avisa de las inversiones).
+        'majority' => (bool) env('FLAGS_MODULES_MAJORITY', true),
+
         // Prefijo de la key de cada módulo en el portal.
         'prefix' => 'modulo-',
 

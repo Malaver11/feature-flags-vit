@@ -183,6 +183,41 @@ Para no depender de nada de eso: `Flags::controller('Ventas', 'anular');` en el 
 Con `'by' => 'carpeta'`, además, la carpeta del controller es el módulo: carpeta › controller › función
 (`ventas/FacturaController.php::anular` → `modulo-ventas` › `modulo-ventas-factura` › `modulo-ventas-factura-anular`).
 
+### Revisar un módulo mal colocado
+
+`php artisan flags:status --modules` (o `php flags.php`) dice junto a cada módulo **de dónde sale**:
+
+```
+  Módulo Reportes  (modulo-reportes)  ← menú «Reportes»
+    └─ Submódulo Reportes › Ventas  (modulo-reportes-ventas)  ← menú «Ventas»
+  Módulo venta  (modulo-venta)  ← página ventas/reportes.php
+    └─ Submódulo venta › reporte  (modulo-venta-reporte)  ← página ventas/reportes.php
+Posible inversión: «Reportes › Ventas» y «venta › reporte» tienen los mismos nombres al revés...
+```
+
+Fuentes: `menú «título»`, `URL /tramo`, `página archivo.php`, `carpeta`, `controller` y `función`. Si el
+mismo par de nombres aparece en los dos sentidos avisa de una **posible inversión**: casi siempre el menú
+agrupa de una forma y la URL, las páginas o las carpetas del código de la otra. La fuente también va en la
+descripción de cada módulo en el portal ("Detectado solo: menú «Ventas»…", "Sale del menú: «Ventas»…"),
+para verla sin entrar al sistema.
+
+**Nunca quedan submódulos invertidos.** Cada par de nombres tiene un solo orden en todo el sistema. Si
+aparece en los dos sentidos (*Reportes › Ventas* y *Ventas › Reportes*), se decide así:
+
+1. **El menú manda**: si una opción del menú ordena el par, ese es el orden, haya las páginas que haya.
+2. Si el menú no dice nada, **la mayoría del código**: el nombre de la ruta (`ventas.reportes.index`, solo
+   Laravel) pesa 2, y la URL o la ruta de la página y las carpetas del controller pesan 1. Se suman todas las
+   rutas o páginas.
+3. Si empatan, va arriba **el nombre más general**, el que agrupa más cosas (*Reportes* con ventas, compras
+   y stock).
+4. Si siguen empatados, el **orden alfabético**, para que el resultado sea siempre el mismo.
+
+Lo que quedó al revés se gira (las funciones de un controller siempre quedan abajo) y, si coincide con una
+opción del menú, se junta con ella. La fuente lo dice: `URL /ventas/reportes (se le dio la vuelta: el menú lo
+ordena al revés, 3 votos contra 0)`. Un par que solo aparece en un sentido no se toca nunca. Para desactivarlo:
+`FLAGS_MODULES_MAJORITY=false` (Laravel) o `'majority' => false` en `CONFIG` (PHP sin framework); entonces
+`flags:status --modules` avisa de las inversiones que haya.
+
 Esto controla pantallas y URL completas. Para apagar algo **dentro** de una pantalla (un botón, un
 cálculo) hace falta preguntar por el flag en el código, como se explica abajo.
 

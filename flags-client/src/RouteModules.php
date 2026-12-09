@@ -129,6 +129,18 @@ class RouteModules
     /** Resultado de detect(), para no recorrer las rutas más de una vez por proceso. */
     private ?array $detected = null;
 
+    /** @var array<string, list<string>> key => de dónde sale (lo llena detect()) */
+    private array $origins = [];
+
+    /** @var array<string, list<string>> key => nombres de su camino: ['Ventas', 'Facturas'] */
+    private array $paths = [];
+
+    /** @var array<string, int>|null votos de cada par de nombres en un sentido (ver directions()) */
+    private ?array $votes = null;
+
+    /** Cuánto pesa cada fuente al decidir el orden de un par de nombres. */
+    public const VOTE_WEIGHTS = ['menú' => 3, 'nombre de ruta' => 2, 'URL' => 1, 'carpetas del código' => 1];
+
     /** Menú leído de las vistas (ver menu()). */
     private ?array $menu = null;
 
@@ -144,6 +156,7 @@ class RouteModules
             'by' => 'url',
             'menu' => true,
             'menu_views' => null,
+            'majority' => true,
             ...$config,
         ];
     }
@@ -184,6 +197,7 @@ class RouteModules
             $labels = [];
             foreach ($levels as $i => $level) {
                 $labels[] = $level['label'];
+                $this->paths[$level['key']] ??= $labels;
                 $modules[$level['key']] ??= [
                     'key' => $level['key'],
                     'name' => $i === 0 ? 'Módulo '.$level['label'] : 'Submódulo '.implode(' › ', $labels),
@@ -197,6 +211,7 @@ class RouteModules
         }
 
         ksort($modules);
+        $this->origins = array_map(fn (array $module) => array_keys($module['sources']), $modules);
 
         return $this->detected = array_map(fn (array $module) => [
             'key' => $module['key'],
@@ -206,6 +221,277 @@ class RouteModules
             'default' => true,
             'parent' => $module['parent'],
         ], $modules);
+    }
+
+    /**
+     * De dónde sale cada módulo, para revisar uno mal colocado (php artisan flags:status --modules):
+     *   ['modulo-ventas' => ['menú «Ventas»'], 'modulo-ventas-facturas' => ['URL /ventas/facturas']]
+     * Un módulo con varias fuentes junta rutas que llegaron a él por caminos distintos.
+     *
+     * @return array<string, list<string>>
+     */
+    public function origins(): array
+    {
+        $this->detect();
+
+        return $this->origins;
+    }
+
+    /**
+     * Submódulos invertidos: el mismo par de nombres en los dos sentidos ("Reportes › Ventas"
+     * y "Ventas › Reportes"). Suele pasar cuando el menú agrupa de una forma y la URL o las
+     * carpetas del código de la otra.
+     *
+     * @return list<array{0: string, 1: string}> pares de keys
+     */
+    public function inversions(): array
+    {
+        $this->detect();
+        $pairs = [];
+        foreach ($this->paths as $key => $path) {
+            if (count($path) >= 2) {
+                $pairs[$this->pairKey($path[count($path) - 2], $path[count($path) - 1])][] = $key;
+            }
+        }
+
+        $found = [];
+        foreach ($this->paths as $key => $path) {
+            if (count($path) < 2) {
+                continue;
+            }
+            foreach ($pairs[$this->pairKey($path[count($path) - 1], $path[count($path) - 2])] ?? [] as $other) {
+                if ($key < $other) {
+                    $found[] = [$key, $other];
+                }
+            }
+        }
+
+        return $found;
+    }
+
+    /** "Reportes", "Ventas" -> "reporte|venta" (sin tildes ni plurales). */
+    private function pairKey(string $parent, string $child): string
+    {
+        return $this->normalize($parent).'|'.$this->normalize($child);
+    }
+
+    /** "Reportes" -> "reporte", "NotaCredito" / "Notas de crédito" -> "nota-credito" / "nota-de-credito" */
+    private function normalize(string $label): string
+    {
+        $slug = Str::slug((string) preg_replace('/(?<=[a-z])(?=[A-Z])/', ' ', $label));
+
+        return implode('-', array_map(fn (string $word) => self::singular($word), array_filter(explode('-', $slug))));
+    }
+
+    /**
+     * Pone el módulo y el submódulo en el orden de la mayoría. Si el menú agrupa
+     * "Reportes › Ventas" y una ruta salió "Ventas › Reportes" (por su URL o su carpeta),
+     * se le da la vuelta para que todo el sistema vaya en el mismo sentido. Las funciones
+     * del controller siempre quedan abajo.
+     *
+     * @param  list<array{key: string, label: string, source: string}>  $levels
+     * @return list<array{key: string, label: string, source: string}>
+     */
+    private function orient(array $levels): array
+    {
+        if (! $this->config['majority'] || count($levels) < 2
+            || str_starts_with($levels[0]['source'], 'función ') || str_starts_with($levels[1]['source'], 'función ')) {
+            return $levels;
+        }
+        [$keep, $reason] = $this->order($this->normalize($levels[0]['label']), $this->normalize($levels[1]['label']));
+        if ($keep) {
+            return $levels;
+        }
+
+        // Tramo de cada nivel en la key: modulo-ventas › modulo-ventas-reportes -> ['ventas', 'reportes'].
+        $parts = [];
+        $previous = null;
+        foreach ($levels as $level) {
+            $base = $previous === null ? $this->config['prefix'] : $previous.'-';
+            if (! str_starts_with($level['key'], $base)) {
+                return $levels;
+            }
+            $parts[] = substr($level['key'], strlen($base));
+            $previous = $level['key'];
+        }
+
+        // Los dos niveles dicen de dónde salió la ruta (la fuente más concreta) y que se giró.
+        $source = $levels[1]['source']." (se le dio la vuelta: {$reason})";
+        [$levels[0], $levels[1]] = [$levels[1], $levels[0]];
+        [$parts[0], $parts[1]] = [$parts[1], $parts[0]];
+        $levels[0]['source'] = $source;
+        $levels[1]['source'] = $source;
+        foreach ($levels as $i => $level) {
+            $levels[$i]['key'] = substr($this->config['prefix'].implode('-', array_slice($parts, 0, $i + 1)), 0, 100);
+        }
+
+        return $levels;
+    }
+
+    /**
+     * ¿El par va en este orden ($parent › $child)? Cada par tiene un solo orden en todo el
+     * sistema, así que nunca quedan "Reportes › Ventas" y "Ventas › Reportes" a la vez:
+     *   1. lo que diga el menú (es lo que ve el usuario), haya las páginas que haya;
+     *   2. si el menú no lo ordena, la mayoría del código (nombre de ruta, URL, carpetas);
+     *   3. si empatan, cómo quedaron las rutas;
+     *   4. si siguen empatados, arriba el nombre más general (el que agrupa más cosas);
+     *   5. y si no, el orden alfabético, para que el resultado sea siempre el mismo.
+     * Un par que solo aparece en un sentido no se toca.
+     *
+     * @return array{0: bool, 1: string} [¿se deja así?, por qué se le da la vuelta]
+     */
+    private function order(string $parent, string $child): array
+    {
+        $votes = $this->directions();
+        $kept = 0;
+        $reversed = 0;
+        foreach (['menu' => 'el menú', 'code' => 'el código', 'levels' => 'las rutas'] as $bucket => $who) {
+            $kept = $votes[$bucket]["{$parent}|{$child}"] ?? 0;
+            $reversed = $votes[$bucket]["{$child}|{$parent}"] ?? 0;
+            if ($kept !== $reversed) {
+                return [$kept > $reversed, "{$who} lo ordena al revés, {$reversed} votos contra {$kept}"];
+            }
+        }
+        $seen = fn (string $direction) => isset($votes['menu'][$direction]) || isset($votes['code'][$direction]) || isset($votes['levels'][$direction]);
+        if (! $seen("{$child}|{$parent}")) {
+            return [true, ''];
+        }
+
+        $partners = fn (string $name) => count($votes['partners'][$name] ?? []);
+        if ($partners($parent) !== $partners($child)) {
+            return [$partners($parent) > $partners($child), "empate: «{$child}» agrupa más cosas que «{$parent}»"];
+        }
+
+        return [strcmp($parent, $child) <= 0, 'empate: por orden alfabético'];
+    }
+
+    /**
+     * Votos de cada par de nombres en cada sentido, sumando todas las rutas, por fuente:
+     *   ['menu' => ['reporte|venta' => 3], 'code' => ['venta|reporte' => 2], 'levels' => [...],
+     *    'partners' => ['reporte' => ['venta' => true, 'compra' => true]]]
+     * 'code' suma el nombre de la ruta (ventas.reportes.index), la URL y las carpetas del
+     * controller, con su peso (VOTE_WEIGHTS); 'levels', cómo quedó cada ruta. Se guarda 5 minutos.
+     *
+     * @return array{menu: array<string, int>, code: array<string, int>, levels: array<string, int>, partners: array<string, array<string, bool>>}
+     */
+    public function directions(): array
+    {
+        if ($this->votes !== null) {
+            return $this->votes;
+        }
+
+        $count = fn () => $this->countVotes();
+        try {
+            $signature = md5(json_encode($this->config).implode("\n", array_map(
+                fn (Route $route) => $route->uri().'|'.$route->getActionName().'|'.$route->getName(),
+                $this->router->getRoutes()->getRoutes(),
+            )));
+            $votes = Cache::remember('flags-portal:order:v2:'.$signature, 300, $count);
+        } catch (Throwable) {
+            $votes = $count();
+        }
+
+        return $this->votes = is_array($votes) && isset($votes['menu']) ? $votes : ['menu' => [], 'code' => [], 'levels' => [], 'partners' => []];
+    }
+
+    /** @return array{menu: array<string, int>, code: array<string, int>, levels: array<string, int>, partners: array<string, array<string, bool>>} */
+    private function countVotes(): array
+    {
+        $votes = ['menu' => [], 'code' => [], 'levels' => [], 'partners' => []];
+        $add = function (array $names, int $weight, string $bucket = 'code') use (&$votes): void {
+            $names = array_values(array_filter(array_map(fn (string $name) => $this->normalize($name), $names)));
+            for ($i = 0; $i + 1 < count($names); $i++) {
+                [$a, $b] = [$names[$i], $names[$i + 1]];
+                if ($a !== $b) {
+                    $votes[$bucket]["{$a}|{$b}"] = ($votes[$bucket]["{$a}|{$b}"] ?? 0) + $weight;
+                    $votes['partners'][$a][$b] = true;
+                    $votes['partners'][$b][$a] = true;
+                }
+            }
+        };
+
+        $menu = $this->menu();
+        foreach ($this->router->getRoutes()->getRoutes() as $route) {
+            $levels = $this->rawLevelsFor($route);
+            if ($levels === []) {
+                continue; // no es un módulo (login, closures en modo controller...)
+            }
+            // Cómo quedó la ruta (sin las funciones): así ningún par se queda sin votos.
+            $add(array_column(array_filter($levels, fn (array $level) => ! str_starts_with($level['source'], 'función ')), 'label'), 1, 'levels');
+            $class = $this->ownControllerClass($route);
+            $labels = $class !== null ? ($menu['controllers'][$class] ?? null) : ($menu['uris'][$route->uri()] ?? null);
+            if ($labels !== null) {
+                $add($labels, self::VOTE_WEIGHTS['menú'], 'menu');
+            }
+            $name = (string) $route->getName();
+            if ($name !== '' && ! str_starts_with($name, 'generated::')) {
+                $add($this->nameWords($name), self::VOTE_WEIGHTS['nombre de ruta']);
+            }
+            $add($this->uriWords($route->uri()), self::VOTE_WEIGHTS['URL']);
+            if ($class !== null) {
+                $add($this->classWords($class), self::VOTE_WEIGHTS['carpetas del código']);
+            }
+        }
+
+        return $votes;
+    }
+
+    private function ownControllerClass(Route $route): ?string
+    {
+        try {
+            $class = $route->getControllerClass();
+        } catch (Throwable) {
+            return null;
+        }
+
+        return is_string($class) && $this->isOwnController($class) ? $class : null;
+    }
+
+    /** "ventas.reportes.index" -> ['ventas', 'reportes'] (sin la acción ni los prefijos que solo agrupan). */
+    private function nameWords(string $name): array
+    {
+        return $this->meaningful(explode('.', $name));
+    }
+
+    /** "admin/ventas/{id}/reportes/edit" -> ['ventas', 'reportes'] */
+    private function uriWords(string $uri): array
+    {
+        return $this->meaningful(array_map(
+            fn (string $part) => (string) preg_replace('/\.[a-z0-9]{1,5}$/i', '', $part),
+            array_filter(explode('/', trim($uri, '/')), fn (string $part) => ! $this->isParameter($part)),
+        ));
+    }
+
+    /** "App\Http\Controllers\Admin\Ventas\ReporteController" -> ['Ventas', 'Reporte'] */
+    private function classWords(string $class): array
+    {
+        $relative = Str::contains($class, '\\Controllers\\') ? Str::afterLast($class, '\\Controllers\\') : class_basename($class);
+        $parts = explode('\\', Str::beforeLast($relative, 'Controller') ?: $relative);
+        if (preg_match('/^Modules\\\\([^\\\\]+)\\\\/', $class, $match) && ! Str::startsWith($class, $this->appNamespace())) {
+            array_unshift($parts, $match[1]);
+        }
+
+        return $this->meaningful($parts);
+    }
+
+    /**
+     * Quita lo que no nombra un módulo: acciones (index, edit...), prefijos que solo agrupan
+     * (admin, api...), versiones (v1) y vacíos.
+     *
+     * @param  array<int, string>  $parts
+     * @return list<string>
+     */
+    private function meaningful(array $parts): array
+    {
+        $groups = array_map('strtolower', (array) $this->config['group_prefixes']);
+
+        return array_values(array_filter($parts, function (string $part) use ($groups): bool {
+            $lower = strtolower(Str::kebab($part));
+
+            return $lower !== '' && ! preg_match('/^v\d+(\.\d+)?$/', $lower)
+                && ! in_array($lower, self::ACTIONS, true) && ! in_array($lower, $groups, true)
+                && ! isset(self::METHOD_LABELS[$lower]) && ! isset(self::METHOD_GROUPS[$lower]);
+        }));
     }
 
     /**
@@ -224,11 +510,22 @@ class RouteModules
     }
 
     /**
-     * Niveles (módulo y submódulos) de una ruta según 'by': por URL, controller o carpeta.
+     * Niveles (módulo y submódulos) de una ruta, con el módulo y el submódulo en el orden
+     * que dice la mayoría de las fuentes (ver orient()).
      *
      * @return list<array{key: string, label: string, source: string}>
      */
     private function levelsFor(Route $route): array
+    {
+        return $this->orient($this->rawLevelsFor($route));
+    }
+
+    /**
+     * Niveles (módulo y submódulos) de una ruta según 'by': por URL, controller o carpeta.
+     *
+     * @return list<array{key: string, label: string, source: string}>
+     */
+    private function rawLevelsFor(Route $route): array
     {
         // La URL manda siempre en lo que nunca se apaga (login, password...).
         $segments = $this->segmentsFor($route->uri());
@@ -253,7 +550,7 @@ class RouteModules
             'label' => str_contains($segment, '/') && $segment !== $segments[0]
                 ? $this->label(substr($segment, strlen($segments[0]) + 1))
                 : $this->label($segment),
-            'source' => "URL /{$segments[0]}/",
+            'source' => "URL /{$segment}",
         ], $segments);
     }
 
@@ -281,7 +578,7 @@ class RouteModules
             return null;
         }
 
-        $levels = array_map(fn (string $label) => ['words' => [Str::slug($label)], 'label' => $label, 'source' => 'menú'], $labels);
+        $levels = array_map(fn (string $label) => ['words' => [Str::slug($label)], 'label' => $label, 'source' => "menú «{$label}»"], $labels);
 
         $method = $class !== null ? $route->getActionMethod() : '';
         if ($class !== null && $this->config['submodules'] && $method !== '__invoke' && $method !== $class && $method !== '') {
@@ -290,7 +587,7 @@ class RouteModules
                 'words' => [$group ?? Str::kebab($method)],
                 // El nombre que le da el menú, si alguna opción lleva justo a esta función.
                 'label' => $menu['functions']["{$class}@{$method}"] ?? self::METHOD_LABELS[$group ?? $method] ?? Str::headline($method),
-                'source' => class_basename($class)."@{$method}",
+                'source' => 'función '.class_basename($class)."@{$method}",
             ];
         }
 
@@ -515,13 +812,13 @@ class RouteModules
             }
             // Ventas\VentasController: el controller es la propia carpeta.
             if ($folder === null || self::singular(Str::kebab($folder)) !== self::singular(Str::kebab($name))) {
-                $levels[] = ['words' => [Str::kebab($name)], 'label' => Str::headline($name), 'source' => $short];
+                $levels[] = ['words' => [Str::kebab($name)], 'label' => Str::headline($name), 'source' => "controller {$relative}"];
             }
         } else {
             $levels[] = [
                 'words' => $words,
                 'label' => implode(' › ', array_map(fn (string $part) => Str::headline($part), $parts)),
-                'source' => $short,
+                'source' => "controller {$relative}",
             ];
         }
 
@@ -531,7 +828,7 @@ class RouteModules
             $levels[] = [
                 'words' => [$group ?? Str::kebab($method)],
                 'label' => self::METHOD_LABELS[$group ?? $method] ?? Str::headline($method),
-                'source' => "{$short}@{$method}",
+                'source' => "función {$short}@{$method}",
             ];
         }
 
