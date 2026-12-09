@@ -65,8 +65,26 @@ return [
         //                   "modulo-ventas-anular". Así se puede apagar una sola función.
         //                   Las rutas sin controller del sistema (closures, Route::view, paquetes)
         //                   no son módulos y nunca se bloquean.
+        //   'carpeta'    -> como 'controller', con la carpeta del controller delante: la carpeta es
+        //                   el módulo, cada controller un submódulo y cada función su flag:
+        //                   Ventas\FacturaController@anular -> "modulo-ventas" › "modulo-ventas-factura"
+        //                   › "modulo-ventas-factura-anular". Las carpetas que solo agrupan (las de
+        //                   'group_prefixes') no cuentan.
+        //                   Con 'controller' y 'carpeta', create + store son un solo flag ("alta") y
+        //                   edit + update otro ("edicion").
         //                   Ver lo detectado: php artisan flags:status --modules
         'by' => env('FLAGS_MODULES_BY', 'url'),
+
+        // El MENÚ del sistema manda sobre 'by': se lee de las vistas Blade (sin ejecutarlas) y
+        // cada opción agrupa el controller al que lleva, con los nombres que ve el usuario:
+        //   sección "VENTAS" › opción "Facturas" (route('facturas.index'))  ->  FacturaController
+        //   -> "modulo-ventas" › "modulo-ventas-facturas" › "modulo-ventas-facturas-anular"
+        // Lo que no está en el menú sigue la regla de 'by'. Un menú que se arma en el navegador
+        // (Vue, React) no se puede leer: entonces solo cuenta 'by'. false = no leer el menú.
+        'menu' => (bool) env('FLAGS_MODULES_MENU', true),
+
+        // Carpetas donde buscar el menú. null = las vistas del sistema (config/view.php).
+        'menu_views' => null,
 
         // Prefijo de la key de cada módulo en el portal.
         'prefix' => 'modulo-',
@@ -79,6 +97,7 @@ return [
         // submódulos: ver RouteModules::ACTIONS. false = un solo nivel.
         'submodules' => env('FLAGS_SUBMODULES', true),
 
+        // Con 'carpeta', son también las carpetas de controllers que solo agrupan (Admin\, Api\...).
         // URL que agrupan por el segundo tramo: /api/clientes -> "modulo-api-clientes",
         // /panel/usuarios -> "modulo-panel-usuarios" (y /api/v1/clientes -> "modulo-api-clientes").
         'group_prefixes' => ['api', 'admin', 'panel', 'dashboard', 'sistema', 'app', 'modulos', 'modules'],

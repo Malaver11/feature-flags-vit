@@ -73,6 +73,12 @@ Hasta entonces el sistema funciona exactamente igual que antes.
   Al conectarse (`php flags.php` o la primera visita) recorre las páginas y el portal conoce
   **todos** los módulos. Si en el portal se apaga uno, sus páginas muestran el aviso
   "Función no disponible" (el texto se cambia en `CONFIG`: `disabled_title` y `disabled_message`).
+- **Si el sistema tiene un menú** (en `menu.php`, `header.php`, `sidebar.php`… o dentro de un `<nav>`),
+  **los módulos siguen el menú**: cada sección y cada opción es un módulo, con el nombre que ve el
+  usuario, y las páginas o funciones a las que lleva van dentro. Las páginas del mismo módulo van con
+  su opción (`anular_factura.php` con `facturas.php`). Lo que no está en el menú se agrupa como se
+  explica arriba. Un menú que se arma con datos de la base de datos no se puede leer así.
+  `'menu' => false` en `CONFIG` para no leer el menú.
 - La portada y el inicio de sesión (`index.php`, `login.php`, `salir.php`, `registro.php`...)
   nunca son módulos: nadie se queda sin poder entrar.
 - En el código se pueden usar flags propios, que aparecen solos en el portal:
@@ -89,15 +95,23 @@ es un módulo y cada una de sus funciones públicas, un submódulo que se puede 
 
 - Son controllers las clases `XxxController` o `XxxControlador` y las que están en una carpeta
   `controllers/` o `controladores/`.
-- El controller y la función de cada visita salen de la URL:
-  `index.php?controller=ventas&action=anular`, `/ventas/anular`, `index.php/ventas/anular` o
-  `controllers/VentasController.php?action=anular`. Si los parámetros se llaman de otra forma
-  (`?pagina=ventas&op=anular`): `'controller_param' => 'pagina'` y `'action_param' => 'op'`.
-- Si el sistema tiene su propio router, llamar antes de ejecutar el controller:
+- `create` + `store` son un solo flag (*Alta*) y `edit` + `update` otro (*Edición*).
+- El controller y la función de cada visita se averiguan solos, sin configurar nada: por los valores
+  de la URL (`?controller=ventas&action=anular`, `?m=ventas&op=anular`, `/ventas/anular`), por el
+  archivo del controller, por la clase que pide el autoload del sistema o por lo aprendido en visitas
+  anteriores (`?p=fact` → `FacturaController`). Solo la primera visita de una forma nueva pasa sin
+  comprobar.
+- Para no depender de eso, llamar en el router del sistema antes de ejecutar el controller:
   ```php
   Flags::controller('Ventas', 'anular');
   ```
-- `php flags.php` lista los controllers y funciones encontrados.
+- `php flags.php` muestra el árbol de controllers y funciones encontrados.
+
+**Agrupado por carpeta:** con `'by' => 'carpeta'` es igual, pero la carpeta del controller es el
+módulo, cada controller un submódulo y cada función su propio flag dentro de él:
+`ventas/FacturaController.php::anular` → "Ventas › Factura › Anular". Apagar la carpeta apaga todos sus
+controllers; apagar un controller, todas sus funciones. Las carpetas que solo agrupan (`controllers/`,
+`modulos/`, `app/`...) no cuentan.
 
 ## Opcional: configuración
 

@@ -85,6 +85,20 @@ Un Admin aprueba la aplicación en **Aplicaciones**. Hasta entonces el sistema f
 Al conectarse, el sistema envía solo sus módulos al portal, todos **encendidos**. Si se apaga uno, sus
 páginas muestran "Función no disponible".
 
+**Primero manda el menú del sistema.** Si el sistema tiene su menú en las vistas (Blade) o en sus
+archivos PHP (`menu.php`, `header.php`, un `<nav>`…), en Feature Flags se ve **igual que su menú**:
+cada sección es un módulo, cada opción un submódulo con el nombre que ve el usuario, y lo que hace esa
+opción (funciones del controller o páginas del mismo módulo) va dentro.
+
+| En el menú del sistema | En Feature Flags |
+|---|---|
+| sección *VENTAS* | Módulo *Ventas* |
+| opción *Facturas* | Submódulo *Ventas › Facturas* |
+| anular una factura (`FacturaController@anular`) | *Ventas › Facturas › Anular* |
+
+Lo que no está en el menú se organiza con una de estas reglas. Los menús que se arman en el navegador
+(Vue, React) o con datos de la base de datos no se pueden leer: entonces solo cuentan las reglas.
+
 - **Por URL** (lo normal): `/ventas`, `/ventas/reportes` → módulo *Ventas* con el submódulo *Reportes*.
 - **Solo por controller**: cada controller es un módulo y cada función, un submódulo. Las rutas o
   páginas sin controller **no se leen** ni se bloquean.
@@ -94,18 +108,33 @@ páginas muestran "Función no disponible".
   | `VentasController` | Módulo *Ventas* |
   | `VentasController@index` | Submódulo *Listado* |
   | `VentasController@anular` | Submódulo *Anular* |
+  | `create` + `store`, `edit` + `update` | Un solo submódulo: *Alta* y *Edición* |
 
   - **Laravel:** `FLAGS_MODULES_BY=controller` en el `.env` del sistema y `php artisan config:clear`.
     Comprobar con `php artisan flags:status --modules`: debe decir *"solo por controller"* y listar los
     controllers. Si sigue saliendo *"por URL"*, la configuración está en caché (vuelve a
     `config:clear`). Sirve también con controllers de módulos (`Modules\Ventas\Http\Controllers\...`).
   - **PHP sin framework:** `'by' => 'controller'` en el `CONFIG` de `flags.php` y comprobar con
-    `php flags.php`. El controller y la función salen de la URL (`?controller=ventas&action=anular`,
-    `/ventas/anular`...); si el sistema usa otros nombres de parámetro o su propio router, ver el
-    `INSTALAR.md` del zip (`controller_param`, `action_param` o `Flags::controller('Ventas', 'anular')`).
+    `php flags.php`. El controller y la función de cada visita se averiguan solos, se llamen como se
+    llamen los parámetros: por los valores de la URL, por el autoload o aprendiendo de las visitas
+    anteriores (solo la primera visita de una forma nueva pasa sin comprobar). Para no depender de
+    eso: `Flags::controller('Ventas', 'anular')` en el router del sistema.
 
   Se puede apagar una sola función (solo esa deja de funcionar) o el controller entero (se apagan
   todas).
+
+- **Por carpeta y controller**: `FLAGS_MODULES_BY=carpeta` (Laravel) o `'by' => 'carpeta'` en el
+  `CONFIG` de `flags.php`. La misma regla en los dos.
+  Tres niveles: la carpeta es el módulo, cada controller un submódulo y cada función su propio flag.
+
+  | En el código | En el portal |
+  |---|---|
+  | carpeta `ventas/` (Laravel: `Ventas\`) | Módulo *Ventas* |
+  | `ventas/FacturaController.php` | Submódulo *Ventas › Factura* |
+  | `FacturaController::anular` | *Ventas › Factura › Anular* |
+
+  En Feature Flags se elige el módulo (la carpeta) y el submódulo (el controller): las funciones salen
+  debajo de su controller. Apagar la carpeta apaga todo lo de dentro.
 
 En **Feature Flags**, el botón **Encendidos y apagados** muestra el estado real de cada flag por ambiente.
 

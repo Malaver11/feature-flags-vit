@@ -24,15 +24,29 @@ class FlagsStatusCommand extends Command
         $this->line('Módulos:  '.match (true) {
             ! $modules->enabled() => 'detección desactivada',
             $modules->mode() === 'controller' => count($modules->detect()).' detectados, solo por controller (FLAGS_MODULES_BY=controller)',
-            default => count($modules->detect()).' detectados por URL (para usar los controllers: FLAGS_MODULES_BY=controller)',
+            $modules->mode() === 'carpeta' => count($modules->detect()).' detectados, por carpeta y controller (FLAGS_MODULES_BY=carpeta)',
+            default => count($modules->detect()).' detectados por URL (para usar los controllers: FLAGS_MODULES_BY=controller o carpeta)',
         });
+        if ($modules->enabled()) {
+            $menu = $modules->menu(true);
+            $this->line('Menú:     '.($menu['controllers'] || $menu['uris']
+                ? (count($menu['controllers']) + count($menu['uris'])).' opciones encontradas en las vistas: los módulos siguen el menú'
+                : 'no se encontró en las vistas (los módulos siguen FLAGS_MODULES_BY)'));
+        }
         if (app()->configurationIsCached()) {
             $this->warn('La configuración está en caché: los cambios del .env no se ven hasta ejecutar php artisan config:clear.');
         }
         if ($this->option('modules')) {
-            foreach ($modules->detect() as $module) {
-                $this->line(($module['parent'] ? '    └─ ' : '  ').$module['name'].'  ('.$module['key'].')');
-            }
+            $detected = $modules->detect();
+            $print = function (?string $parent, int $depth) use (&$print, $detected) {
+                foreach ($detected as $module) {
+                    if ($module['parent'] === $parent) {
+                        $this->line(($depth === 0 ? '  ' : str_repeat('   ', $depth).' └─ ').$module['name'].'  ('.$module['key'].')');
+                        $print($module['key'], $depth + 1);
+                    }
+                }
+            };
+            $print(null, 0);
         }
         $this->line('');
 

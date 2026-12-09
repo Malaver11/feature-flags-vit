@@ -88,18 +88,42 @@ namespace FlagsPortal {
         //                   módulo y cada una de sus funciones públicas, un submódulo:
         //                   VentasController::anular -> "modulo-ventas" › "modulo-ventas-anular".
         //                   Las páginas sueltas no se leen. Para saber qué controller y qué
-        //                   función atiende cada visita se mira la URL:
-        //                     index.php?controller=ventas&action=anular   (parámetros, ver abajo)
-        //                     /ventas/anular  o  index.php/ventas/anular   (URL amigables)
-        //                     controllers/VentasController.php?action=anular
-        //                   Si el sistema decide el controller de otra forma, llamar en su router:
+        //                   función atiende cada visita no hace falta configurar nada:
+        //                   - un valor de la petición que es el nombre de un controller y otro que
+        //                     es una de sus funciones, en cualquier parámetro o en la URL:
+        //                     ?controller=ventas&action=anular, ?m=ventas&op=anular, /ventas/anular
+        //                   - entrar directo al archivo: controllers/VentasController.php?a=anular
+        //                   - si el sistema carga sus clases con autoload, el controller que pide
+        //                   - y lo aprendido: al terminar cada visita se mira qué controller se
+        //                     cargó de verdad. Así ?p=fact -> FacturaController se aprende solo
+        //                     (solo la primera visita de cada forma nueva pasa sin comprobar).
+        //                   Para no depender de nada de eso, en el router del sistema:
         //                     Flags::controller('Ventas', 'anular');
+        //   'carpeta'    -> como 'controller', pero agrupado por la carpeta del controller:
+        //                   la carpeta es el módulo, cada controller un submódulo y cada función
+        //                   su propio flag dentro del controller:
+        //                     ventas/FacturaController.php::anular -> "modulo-ventas" ›
+        //                     "modulo-ventas-factura" › "modulo-ventas-factura-anular"
+        //                   Si el controller se llama como su carpeta (ventas/VentasController.php),
+        //                   sus funciones van directo dentro de la carpeta. Los controllers que no
+        //                   están en una carpeta propia (controllers/ClientesController.php) son
+        //                   un módulo, como en 'controller'.
+        //                   Con 'controller' y 'carpeta', create + store son un solo flag ("alta")
+        //                   y edit + update otro ("edicion"). Es la misma regla que en Laravel.
         'by' => 'pages',
 
-        // Solo con 'by' => 'controller': nombre del parámetro de la URL con el controller y
-        // con la función. null = se buscan solos entre controller, controlador, ctrl, c,
-        // modulo, module, mod, m (controller) y action, accion, metodo, method, funcion,
-        // function, act, a, op, opcion (función).
+        // El MENÚ del sistema manda sobre 'by': se lee de sus archivos (sin ejecutarlos) y cada
+        // opción agrupa lo que abre, con los nombres que ve el usuario:
+        //   sección "VENTAS" › opción "Facturas" (facturas.php o ?c=factura)  ->  "modulo-ventas" ›
+        //   "modulo-ventas-facturas" (y con controllers, sus funciones debajo)
+        // Con páginas, las del mismo módulo van con la opción: eliminar_factura.php con facturas.php.
+        // Lo que no está en el menú sigue la regla de 'by'. Un menú que se arma con datos de la
+        // base de datos no se puede leer así: entonces solo cuenta 'by'. false = no leer el menú.
+        'menu' => true,
+
+        // Solo con 'controller' o 'carpeta', y casi nunca hace falta: nombre del parámetro de la
+        // URL con el controller y con la función, si se quiere que SOLO se mire ese.
+        // null = se averigua solo (ver 'by').
         'controller_param' => null,
         'action_param' => null,
 
@@ -172,7 +196,14 @@ namespace FlagsPortal {
             'lista', 'listar', 'listado', 'ver', 'nuevo', 'nueva', 'crear', 'agregar', 'registrar',
             'editar', 'modificar', 'actualizar', 'guardar', 'eliminar', 'borrar', 'gestionar',
             'buscar', 'generar', 'detalle', 'reporte', 'exportar', 'importar', 'imprimir', 'descargar',
-            'consultar', 'procesar', 'ajax',
+            'consultar', 'procesar', 'ajax', 'anular', 'cancelar', 'aprobar', 'rechazar', 'confirmar',
+            'activar', 'desactivar', 'mostrar', 'cambiar', 'enviar', 'asignar', 'duplicar', 'restaurar',
+        ];
+
+        /** Para las keys de los títulos del menú: "Facturación" -> "facturacion" (como Str::slug de Laravel). */
+        public const ACCENTS = [
+            'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u', 'ñ' => 'n',
+            'Á' => 'a', 'É' => 'e', 'Í' => 'i', 'Ó' => 'o', 'Ú' => 'u', 'Ü' => 'u', 'Ñ' => 'n',
         ];
 
         /** Carpetas cuyas clases son controllers aunque no se llamen XxxController. */
@@ -188,8 +219,12 @@ namespace FlagsPortal {
         public const METHOD_LABELS = [
             'index' => 'Listado', 'create' => 'Formulario de alta', 'store' => 'Guardar nuevo',
             'show' => 'Ver detalle', 'edit' => 'Formulario de edición', 'update' => 'Guardar cambios',
-            'destroy' => 'Eliminar', 'delete' => 'Eliminar',
+            'destroy' => 'Eliminar', 'delete' => 'Eliminar', 'alta' => 'Alta (formulario y guardar)',
+            'edicion' => 'Edición (formulario y guardar)',
         ];
+
+        /** Funciones que van en pareja: un solo flag para el formulario y para guardar. */
+        public const METHOD_GROUPS = ['create' => 'alta', 'store' => 'alta', 'edit' => 'edicion', 'update' => 'edicion'];
 
         /** Respuestas ya pedidas en esta petición, por usuario y rol. */
         private static $results = [];
@@ -207,6 +242,9 @@ namespace FlagsPortal {
         private static $modules = [];
 
         private static $guarded = false;
+
+        /** Controller que atiende esta visita (su clase), si se supo al empezar o al cargarse. */
+        private static $controller = null;
 
         /**
          * ¿Está activo el flag para el usuario actual?
@@ -320,6 +358,19 @@ namespace FlagsPortal {
         public static function modulesFor(string $script): array
         {
             $levels = self::moduleWords($script);
+
+            // Página del menú, o del mismo módulo que una página del menú: donde dice el menú.
+            if ($levels) {
+                $menu = self::menu();
+                $real = realpath($script) ?: $script;
+                $page = strpos($real, __DIR__.'/') === 0 ? substr($real, strlen(__DIR__) + 1) : null;
+                $labels = ($page !== null ? ($menu['pages'][$page] ?? null) : null)
+                    ?? ($menu['modules'][self::PREFIX.implode('-', array_merge(...$levels))] ?? null);
+                if ($labels !== null) {
+                    return self::buildLevels(self::labelLevels($labels));
+                }
+            }
+
             $modules = [];
             $parent = null;
             foreach ($levels as $i => $words) {
@@ -357,6 +408,11 @@ namespace FlagsPortal {
             if (self::byController()) {
                 [$controller, $method] = self::requestedController($script);
                 self::$modules = $controller !== null ? self::controllerModules($controller, $method) : [];
+                self::$controller = $controller['class'] ?? null;
+                // Si no se supo por la URL, se sabrá cuando el sistema cargue la clase del controller.
+                if ($controller === null) {
+                    spl_autoload_register([self::class, 'autoloaded'], true, true);
+                }
             } else {
                 // Sin descripción: la pone scan() con todas las páginas del módulo.
                 self::$modules = self::modulesFor($script);
@@ -371,7 +427,7 @@ namespace FlagsPortal {
          * si están apagados en el portal, muestra "Función no disponible" y no sigue.
          * Llamarlo justo antes de ejecutar el controller:
          *   Flags::controller('Ventas', 'anular');   // o 'VentasController', 'ventas_controller'...
-         * Solo hace algo con CONFIG['by'] = 'controller'.
+         * Solo hace algo con CONFIG['by'] = 'controller' o 'carpeta'.
          */
         public static function controller(string $controller, ?string $method = null): void
         {
@@ -384,7 +440,32 @@ namespace FlagsPortal {
             }
 
             self::$modules = self::controllerModules($found, self::findMethod($found, $method));
+            self::$controller = $found['class'];
             self::block((string) ($_SERVER['SCRIPT_FILENAME'] ?? ''));
+        }
+
+        /**
+         * Cargador de clases que no carga nada: solo se entera de que el sistema pide la
+         * clase de un controller (con su propio autoload) cuando por la URL no se supo cuál
+         * era. Así se sabe con exactitud, venga de donde venga el nombre.
+         *
+         * @internal
+         */
+        public static function autoloaded(string $class): void
+        {
+            if (self::$controller !== null) {
+                return;
+            }
+            $short = substr($class, (int) strrpos('\\'.$class, '\\'));
+            foreach (self::controllers() as $controller) {
+                if ($controller['class'] === $short) {
+                    self::$controller = $short;
+                    self::$modules = self::controllerModules($controller, self::methodFromRequest($controller, self::requestValues(), null));
+                    self::block((string) ($_SERVER['SCRIPT_FILENAME'] ?? ''));
+
+                    return;
+                }
+            }
         }
 
         /** Si alguno de los módulos de esta visita está apagado, muestra el aviso y termina. */
@@ -636,6 +717,10 @@ HTML;
          */
         public static function report(): void
         {
+            if (self::byController()) {
+                self::learn();
+            }
+
             if (! self::$canReport || ! self::active()) {
                 return;
             }
@@ -681,6 +766,7 @@ HTML;
          */
         public static function scan(): array
         {
+            self::menu(true);
             if (self::byController()) {
                 return self::scanControllers();
             }
@@ -860,10 +946,17 @@ HTML;
             if ($sync !== null && ! $sync['ok']) {
                 echo $sync['message']."\n";
             }
-            echo "\n".(self::byController() ? 'Módulos encontrados en los controllers' : 'Módulos encontrados en las páginas').': '.count($modules)."\n";
-            foreach ($modules as $key => $module) {
-                echo "  {$key}  ({$module['description']})\n";
-            }
+            echo "\n".(self::byFolder() ? 'Módulos encontrados en las carpetas de los controllers'
+                : (self::byController() ? 'Módulos encontrados en los controllers' : 'Módulos encontrados en las páginas')).': '.count($modules)."\n";
+            $print = function ($parent, int $depth) use (&$print, $modules) {
+                foreach ($modules as $key => $module) {
+                    if (($module['parent'] ?? null) === $parent) {
+                        echo ($depth === 0 ? '  ' : str_repeat('   ', $depth).' └─ ')."{$module['name']}  ({$key})\n";
+                        $print($key, $depth + 1);
+                    }
+                }
+            };
+            $print(null, 0);
             if (CONFIG['flags']) {
                 echo 'Declarados en CONFIG: '.count(CONFIG['flags'])." flags o módulos.\n";
             }
@@ -977,9 +1070,16 @@ HTML;
             return "El portal respondió {$response['code']}: ".($response['json']['message'] ?? 'error desconocido');
         }
 
+        /** ¿Los módulos salen de los controllers ('controller' o 'carpeta')? */
         private static function byController(): bool
         {
-            return (CONFIG['by'] ?? 'pages') === 'controller' && CONFIG['modules'];
+            return in_array(CONFIG['by'] ?? 'pages', ['controller', 'carpeta', 'folder'], true) && CONFIG['modules'];
+        }
+
+        /** ¿Agrupados por la carpeta del controller? */
+        private static function byFolder(): bool
+        {
+            return in_array(CONFIG['by'] ?? 'pages', ['carpeta', 'folder'], true) && CONFIG['modules'];
         }
 
         /**
@@ -990,23 +1090,54 @@ HTML;
         private static function scanControllers(): array
         {
             $modules = [];
+            $folders = [];
             foreach (self::controllers(true) as $controller) {
-                $functions = array_values($controller['methods']);
-                $first = self::controllerModules($controller, null);
-                $key = array_key_first($first);
-                $modules[$key] = $first[$key] + ['description' => substr(
-                    'Controller '.$controller['class'].' ('.$controller['file'].'). Funciones: '.implode(', ', $functions), 0, 1000)];
-                foreach ($functions as $method) {
-                    $sub = self::controllerModules($controller, $method);
-                    $subKey = array_key_last($sub);
-                    $modules[$subKey] = $sub[$subKey] + ['description' => substr(
-                        "Función {$controller['class']}::{$method} ({$controller['file']})", 0, 1000)];
+                $own = self::controllerModules($controller, null);
+                $entries = $own;
+                foreach ($controller['methods'] as $method) {
+                    $entries += self::controllerModules($controller, $method);
+                }
+                foreach ($entries as $key => $module) {
+                    $modules[$key] = $modules[$key] ?? $module + ['description' => ''];
+                }
+
+                // El último de $own es el del controller (o la carpeta, si se llaman igual).
+                $keys = array_keys($own);
+                $controllerKey = end($keys);
+                $modules[$controllerKey]['description'] = 'Controller '.$controller['class'].' ('.$controller['file'].'). Funciones: '
+                    .implode(', ', $controller['methods']);
+                if (count($keys) > 1) {
+                    $folders[$keys[0]][] = $controller['class'];
+                }
+                $functions = [];
+                foreach ($controller['methods'] as $method) {
+                    $functions[array_key_last(self::controllerModules($controller, $method))][] = "{$controller['class']}::{$method}";
+                }
+                foreach ($functions as $key => $names) {
+                    if ($key !== $controllerKey) {
+                        $modules[$key]['description'] = (count($names) > 1 ? 'Funciones ' : 'Función ')
+                            .implode(' y ', $names)." ({$controller['file']})";
+                    }
                 }
             }
+            foreach ($folders as $key => $classes) {
+                $modules[$key]['description'] = trim('Carpeta con los controllers '.implode(', ', $classes).'. '.$modules[$key]['description']);
+            }
+            foreach ($modules as $key => $module) {
+                $modules[$key]['description'] = substr($module['description'], 0, 1000);
+            }
 
-            // Primero los controllers: si hay que recortar, que no quede una función sin su controller.
-            uasort($modules, function (array $a, array $b) {
-                return [$a['parent'] !== null, $a['key']] <=> [$b['parent'] !== null, $b['key']];
+            // Primero los de arriba: si hay que recortar, que nada quede sin su padre.
+            $depth = function (array $module) use ($modules) {
+                $level = 0;
+                for ($parent = $module['parent']; $parent !== null && $level < 5; $parent = $modules[$parent]['parent'] ?? null) {
+                    $level++;
+                }
+
+                return $level;
+            };
+            uasort($modules, function (array $a, array $b) use ($depth) {
+                return [$depth($a), $a['key']] <=> [$depth($b), $b['key']];
             });
             $modules = array_slice($modules, 0, 190, true);
             ksort($modules);
@@ -1015,70 +1146,348 @@ HTML;
         }
 
         /**
-         * Módulo del controller y, si se da, submódulo de la función, primero el padre.
+         * Módulo del controller y, si se da, el de la función, primero el de arriba. Con
+         * 'carpeta', delante va el de la carpeta: carpeta › controller › función.
          *
          * @return array<string, array{key: string, name: string, default: bool, parent: string|null}>
          */
         private static function controllerModules(array $controller, ?string $method): array
         {
-            $key = substr(self::PREFIX.implode('-', $controller['words']), 0, 100);
-            $modules = [$key => [
-                'key' => $key,
-                'name' => 'Módulo '.$controller['label'],
-                'default' => true,
-                'parent' => null,
-            ]];
-
+            $levels = [];
+            $menu = self::menu();
+            $labels = $menu['controllers'][$controller['class']] ?? null;
+            if ($labels !== null) {
+                // En el menú: sus títulos en vez de la carpeta y el controller.
+                $levels = self::labelLevels($labels);
+            } else {
+                $folder = self::byFolder() ? ($controller['folder'] ?? null) : null;
+                if ($folder) {
+                    $levels[] = ['words' => $folder, 'label' => ucfirst(implode(' ', $folder))];
+                }
+                // ventas/VentasController.php: el controller es la propia carpeta.
+                if (! $folder || self::singularWords($folder) !== self::singularWords($controller['words'])) {
+                    $levels[] = ['words' => $controller['words'], 'label' => $controller['label']];
+                }
+            }
             if ($method !== null && (CONFIG['submodules'] ?? true)) {
-                $words = self::nameWords($method);
-                $subKey = substr($key.'-'.implode('-', $words), 0, 100);
-                $label = self::METHOD_LABELS[strtolower($method)] ?? ucfirst(implode(' ', $words));
-                $modules[$subKey] = [
-                    'key' => $subKey,
-                    'name' => 'Submódulo '.$controller['label'].' › '.$label,
-                    'default' => true,
-                    'parent' => $key,
+                $group = self::METHOD_GROUPS[strtolower($method)] ?? null;
+                $words = $group !== null ? [$group] : self::nameWords($method);
+                $levels[] = [
+                    'words' => $words,
+                    'label' => $menu['functions'][$controller['class'].'::'.$method]
+                        ?? self::METHOD_LABELS[$group ?? strtolower($method)] ?? ucfirst(implode(' ', $words)),
                 ];
+            }
+
+            return self::buildLevels($levels);
+        }
+
+        /**
+         * Módulos de una cadena de niveles, primero el de arriba: cada uno dentro del anterior.
+         *   [['words' => ['ventas'], 'label' => 'Ventas'], ['words' => ['facturas'], 'label' => 'Facturas']]
+         *   -> 'modulo-ventas' (Módulo Ventas) › 'modulo-ventas-facturas' (Submódulo Ventas › Facturas)
+         *
+         * @return array<string, array{key: string, name: string, default: bool, parent: string|null}>
+         */
+        private static function buildLevels(array $levels): array
+        {
+            $modules = [];
+            $words = [];
+            $labels = [];
+            $parent = null;
+            foreach ($levels as $i => $level) {
+                $words = array_merge($words, $level['words']);
+                $labels[] = $level['label'];
+                $key = substr(self::PREFIX.implode('-', $words), 0, 100);
+                $modules[$key] = [
+                    'key' => $key,
+                    'name' => $i === 0 ? 'Módulo '.$labels[0] : 'Submódulo '.implode(' › ', $labels),
+                    'default' => true,
+                    'parent' => $parent,
+                ];
+                $parent = $key;
             }
 
             return $modules;
         }
 
+        /** Títulos del menú como niveles: "Facturación" -> words ['facturacion']. */
+        private static function labelLevels(array $labels): array
+        {
+            return array_map(function ($label) {
+                return ['words' => self::words(strtr((string) $label, self::ACCENTS)), 'label' => (string) $label];
+            }, $labels);
+        }
+
         /**
-         * Controller y función que atiende esta visita, según la URL. [null, null] si no
-         * es de ningún controller (entonces la página no se bloquea).
+         * El menú del sistema (ver MenuParser), leído de sus archivos (se guarda una hora):
+         *   'pages'       => ['ventas/facturas.php' => ['Ventas', 'Facturas']]
+         *   'modules'     => ['modulo-factura' => ['Ventas', 'Facturas']]   módulo de cada página del menú
+         *   'controllers' => ['FacturaController' => ['Ventas', 'Facturas']] la primera opción que lleva a él
+         *   'functions'   => ['FacturaController::anuladas' => 'Facturas anuladas']   otras opciones a él
+         */
+        private static function menu(bool $fresh = false): array
+        {
+            static $menu = null;
+            $empty = ['pages' => [], 'modules' => [], 'controllers' => [], 'functions' => []];
+            if (! (CONFIG['menu'] ?? true) || ! CONFIG['modules']) {
+                return $empty;
+            }
+            if ($menu !== null && ! $fresh) {
+                return $menu;
+            }
+            $cached = $fresh ? null : self::cacheGet('menu:v1');
+            if (is_array($cached)) {
+                return $menu = $cached + $empty;
+            }
+
+            $menu = $empty; // mientras se lee: nada de lo que se consulte ahora sale del menú
+            $read = $empty;
+            foreach (self::menuFiles() as $file => $wholeFile) {
+                foreach (MenuParser::parse((string) @file_get_contents($file), $wholeFile) as $link) {
+                    $target = self::hrefTarget($link['href'], $file);
+                    if ($target === null) {
+                        continue;
+                    }
+                    if (isset($target['page'])) {
+                        $read['pages'][$target['page']] = $read['pages'][$target['page']] ?? $link['labels'];
+                        $read['modules'][$target['module']] = $read['modules'][$target['module']] ?? $link['labels'];
+
+                        continue;
+                    }
+                    $class = $target['controller']['class'];
+                    if (! isset($read['controllers'][$class])) {
+                        $read['controllers'][$class] = $link['labels'];
+                    } elseif ($read['controllers'][$class] !== $link['labels'] && $target['method'] !== null) {
+                        $read['functions'][$class.'::'.$target['method']] = $read['functions'][$class.'::'.$target['method']] ?? (string) end($link['labels']);
+                    }
+                }
+            }
+            self::cachePut('menu:v1', $read, 3600);
+
+            return $menu = $read;
+        }
+
+        /**
+         * Archivos donde buscar el menú: primero los que lo parecen (menu.php, sidebar.php,
+         * header.php, plantillas...), que si se llaman menu/sidebar/nav se leen enteros.
+         *
+         * @return array<string, bool>  archivo => ¿el archivo entero es un menú?
+         */
+        private static function menuFiles(): array
+        {
+            $first = [];
+            $rest = [];
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
+                new \RecursiveDirectoryIterator(__DIR__, \FilesystemIterator::SKIP_DOTS),
+                function (\SplFileInfo $file) {
+                    $name = $file->getFilename();
+
+                    return $name[0] !== '.' && ! ($file->isDir() && in_array(strtolower($name), self::SKIP_DIRS, true));
+                }
+            ));
+            foreach ($iterator as $file) {
+                if (! in_array(strtolower($file->getExtension()), ['php', 'html', 'htm', 'phtml', 'tpl'], true)
+                    || $file->getRealPath() === __FILE__ || $file->getSize() > 400000) {
+                    continue;
+                }
+                $path = (string) $file->getRealPath();
+                $relative = strtolower(substr($path, strlen(__DIR__) + 1));
+                if (preg_match('/menu|sidebar|nav|aside|barra|lateral/', basename($relative))) {
+                    $first[$path] = true;
+                } elseif (preg_match('/header|cabecera|encabezado|layout|plantilla|template|partial|includes?\//', $relative)) {
+                    $first[$path] = false;
+                } else {
+                    $rest[$path] = false;
+                }
+                if (count($first) + count($rest) >= 3000) {
+                    break;
+                }
+            }
+            ksort($first);
+            ksort($rest);
+
+            return $first + $rest;
+        }
+
+        /**
+         * A qué lleva un enlace del menú, visto desde el archivo donde está:
+         *   "ventas/facturas.php"          -> ['page' => 'ventas/facturas.php', 'module' => 'modulo-venta-factura']
+         *   "index.php?c=factura&a=listar" -> ['controller' => [...FacturaController], 'method' => 'listar']
+         *   "<?= BASE_URL ?>/factura/listar" -> lo mismo (URL amigable)
+         * null si no lleva a nada del sistema (o a algo que nunca es un módulo: login, salir...).
+         */
+        private static function hrefTarget(string $href, string $from): ?array
+        {
+            $href = trim((string) preg_replace('/<\?.*?(\?>|$)|\{\{.*?\}\}/s', '', $href));
+            $parts = parse_url($href);
+            if ($parts === false) {
+                return null;
+            }
+            $path = rawurldecode((string) ($parts['path'] ?? ''));
+            $query = [];
+            parse_str((string) ($parts['query'] ?? ''), $query);
+
+            // El archivo al que lleva: junto al menú, desde la raíz, o sin la carpeta del sistema
+            // delante (/pos/ventas.php -> ventas.php).
+            $file = null;
+            if ($path !== '' && ! preg_match('/[$<>]/', $path)) {
+                $segments = array_values(array_filter(explode('/', $path), 'strlen'));
+                $candidates = [dirname($from).'/'.$path, __DIR__.'/'.implode('/', $segments)];
+                while (count($segments) > 1) {
+                    array_shift($segments);
+                    $candidates[] = __DIR__.'/'.implode('/', $segments);
+                }
+                foreach ($candidates as $candidate) {
+                    $real = realpath($candidate);
+                    if ($real !== false && is_file($real) && strpos($real, __DIR__.'/') === 0) {
+                        $file = $real;
+                        break;
+                    }
+                }
+            }
+
+            if (self::byController()) {
+                $values = [];
+                foreach ($query as $name => $value) {
+                    if (is_string($name) && is_scalar($value) && (string) $value !== '') {
+                        $values[$name] = (string) $value;
+                    }
+                }
+                if ($file === null) {
+                    $i = 0;
+                    foreach (explode('/', $path) as $segment) {
+                        if ($segment !== '' && ! preg_match('/\.php$/i', $segment) && $i < 6) {
+                            $values['#'.$i++] = $segment;
+                        }
+                    }
+                }
+                [$controller, $method] = self::requestedController($file ?? __DIR__.'/index.php', $values);
+
+                return $controller !== null ? ['controller' => $controller, 'method' => $method] : null;
+            }
+
+            if ($file === null || ! preg_match('/\.php$/i', $file)) {
+                return null;
+            }
+            $levels = self::moduleWords($file);
+            if (! $levels) {
+                return null;
+            }
+
+            return ['page' => substr($file, strlen(__DIR__) + 1), 'module' => self::PREFIX.implode('-', array_merge(...$levels))];
+        }
+
+        /**
+         * Controller y función que atiende esta visita, sin adivinar nombres de parámetros.
+         * [null, null] si no es de ningún controller (entonces la página no se bloquea).
+         * En este orden:
+         *   1. CONFIG['controller_param'] / CONFIG['action_param'], si están puestos.
+         *   2. Se entró directo al archivo del controller: controllers/VentasController.php?a=anular
+         *   3. Lo aprendido en visitas anteriores (ver learn()): ?pagina=facturas -> FacturaController.
+         *   4. Un valor de la petición que es el nombre de un controller, en cualquier parámetro
+         *      (?c=ventas, ?modulo=ventas, ?xyz=ventas) o tramo de la URL (/ventas/anular).
+         * La función, igual: el valor que coincide con una función de ESE controller.
          *
          * @return array{0: array|null, 1: string|null}
          */
-        private static function requestedController(string $script): array
+        private static function requestedController(string $script, ?array $values = null): array
         {
-            $params = array_merge($_POST, $_GET);
-            $pick = function ($config, array $defaults) use ($params): ?string {
-                foreach ($config !== null ? [$config] : $defaults as $name) {
-                    if (isset($params[$name]) && is_scalar($params[$name]) && (string) $params[$name] !== '') {
-                        return (string) $params[$name];
-                    }
-                }
+            $values = $values ?? self::requestValues();
 
-                return null;
-            };
-            $action = $pick(CONFIG['action_param'] ?? null, self::ACTION_PARAMS);
+            // 1. Configurado a mano.
+            if (CONFIG['controller_param'] ?? null) {
+                $name = $values[CONFIG['controller_param']] ?? null;
+                $controller = $name !== null ? self::findController($name) : null;
 
-            // 1. index.php?controller=ventas&action=anular
-            $name = $pick(CONFIG['controller_param'] ?? null, self::CONTROLLER_PARAMS);
-            if ($name !== null && ($controller = self::findController($name)) !== null) {
-                return [$controller, self::findMethod($controller, $action)];
+                return $controller ? [$controller, self::methodFromRequest($controller, $values, CONFIG['controller_param'])] : [null, null];
             }
 
-            // 2. Se entró directo al archivo del controller: controllers/VentasController.php?action=anular
+            // 2. El propio archivo del controller.
             $real = realpath($script) ?: $script;
             foreach (self::controllers() as $controller) {
                 if (__DIR__.'/'.$controller['file'] === $real) {
-                    return [$controller, self::findMethod($controller, $action)];
+                    return [$controller, self::methodFromRequest($controller, $values, null)];
                 }
             }
 
-            // 3. URL amigable: /ventas/anular o index.php/ventas/anular
+            // 3. Lo aprendido: un parámetro que en otras visitas llevó a controllers distintos.
+            $learned = self::learned();
+            foreach ($learned['routes'] as $name => $routes) {
+                if (isset($values[$name], $routes[$values[$name]]) && $routes[$values[$name]] !== '!' && self::isRouter($routes)) {
+                    $controller = self::findController($routes[$values[$name]]);
+                    if ($controller !== null) {
+                        return [$controller, self::methodFromRequest($controller, $values, $name)];
+                    }
+                }
+            }
+
+            // 4. Un valor que nombra a un controller: primero el parámetro aprendido, luego los
+            // nombres de siempre (controller, c, modulo...), luego cualquier otro y la URL.
+            $order = array_unique(array_merge(
+                $learned['controller'] !== null ? [$learned['controller']] : [],
+                self::CONTROLLER_PARAMS,
+                array_keys($values)
+            ));
+            foreach ($order as $name) {
+                if (! isset($values[$name])) {
+                    continue;
+                }
+                $controller = self::findController($values[$name]);
+                if ($controller !== null) {
+                    return [$controller, self::methodFromRequest($controller, $values, $name)];
+                }
+            }
+
+            return [null, null];
+        }
+
+        /**
+         * La función pedida de un controller: el valor de la petición que coincide con una de
+         * sus funciones (primero el parámetro aprendido y los de siempre: action, accion, a,
+         * op...; luego cualquiera y el tramo de URL siguiente). Sin ninguno, "index" si existe.
+         */
+        private static function methodFromRequest(array $controller, array $values, ?string $controllerParam): ?string
+        {
+            if (CONFIG['action_param'] ?? null) {
+                return self::findMethod($controller, $values[CONFIG['action_param']] ?? null);
+            }
+            $learned = self::learned()['action'];
+            $names = array_keys($values);
+            // El tramo de URL que sigue al del controller: /ventas/anular.
+            $next = $controllerParam !== null && preg_match('/^#(\d+)$/', $controllerParam, $m) ? ['#'.($m[1] + 1)] : [];
+            $order = array_unique(array_merge($learned !== null ? [$learned] : [], $next, self::ACTION_PARAMS, $names));
+            foreach ($order as $name) {
+                if ($name === $controllerParam || ! isset($values[$name])) {
+                    continue;
+                }
+                $method = self::findMethod($controller, $values[$name], false);
+                if ($method !== null) {
+                    return $method;
+                }
+            }
+
+            return self::findMethod($controller, null);
+        }
+
+        /**
+         * Valores de la petición que pueden nombrar un controller o una función: los de
+         * $_GET y $_POST (cortos) y los tramos de la URL amigable como '#0', '#1'...
+         *   /pos/index.php/ventas/anular?id=5  ->  ['id' => '5', '#0' => 'ventas', '#1' => 'anular']
+         *
+         * @return array<string, string>
+         */
+        private static function requestValues(): array
+        {
+            $values = [];
+            foreach (array_merge($_POST, $_GET) as $name => $value) {
+                // Solo nombres que no son números: PHP convertiría "5" en 5 al usarlo de clave.
+                if (! is_int($name) && $name !== '' && $name[0] !== '#'
+                    && is_scalar($value) && ! is_bool($value) && (string) $value !== '' && strlen((string) $value) <= 60) {
+                    $values[$name] = (string) $value;
+                }
+            }
+
             $path = (string) ($_SERVER['PATH_INFO'] ?? '');
             if ($path === '') {
                 $path = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
@@ -1090,11 +1499,113 @@ HTML;
             $segments = array_values(array_filter(explode('/', urldecode($path)), function ($segment) {
                 return $segment !== '' && ! preg_match('/\.php$/i', $segment);
             }));
-            if ($segments && ($controller = self::findController($segments[0])) !== null) {
-                return [$controller, self::findMethod($controller, $action ?? ($segments[1] ?? null))];
+            foreach (array_slice($segments, 0, 6) as $i => $segment) {
+                $values['#'.$i] = $segment;
             }
 
-            return [null, null];
+            return $values;
+        }
+
+        /**
+         * Lo aprendido en visitas anteriores sobre cómo este sistema elige el controller:
+         *   'controller' => parámetro con el nombre del controller ('m', 'opcion'...), o null
+         *   'action'     => parámetro con el nombre de la función, o null
+         *   'routes'     => [parámetro => [valor => clase del controller, o '!' si llevó a dos distintos]]
+         *
+         * @return array{controller: string|null, action: string|null, routes: array<string, array<string, string>>}
+         */
+        private static function learned(): array
+        {
+            static $learned = null;
+            if ($learned === null) {
+                $cached = self::cacheGet('route:learned');
+                $learned = (is_array($cached) ? $cached : []) + ['controller' => null, 'action' => null, 'routes' => []];
+            }
+
+            return $learned;
+        }
+
+        /**
+         * ¿Este parámetro elige el controller? Si con valores distintos llevó a dos o más
+         * controllers distintos y nunca un mismo valor a dos distintos (así ?id=5 o ?lang=es
+         * no cuentan aunque se hayan visto en una página de controller).
+         */
+        private static function isRouter(array $routes): bool
+        {
+            if (in_array('!', $routes, true)) {
+                return false;
+            }
+
+            return count(array_unique($routes)) >= 2;
+        }
+
+        /**
+         * Al terminar la visita: qué controller se cargó DE VERDAD (get_included_files) y qué
+         * parámetro de la petición lo indicaba. Así el sistema enseña solo cómo elige sus
+         * controllers, aunque use nombres que no se parecen ('?p=fact' -> FacturaController),
+         * y las siguientes visitas se bloquean bien desde el principio.
+         */
+        private static function learn(): void
+        {
+            if (PHP_SAPI === 'cli') {
+                return;
+            }
+            $included = array_flip(array_map(function ($file) {
+                return realpath($file) ?: $file;
+            }, get_included_files()));
+            $loaded = [];
+            foreach (self::controllers() as $controller) {
+                if (isset($included[__DIR__.'/'.$controller['file']])) {
+                    $loaded[$controller['class']] = $controller;
+                }
+            }
+            // Ninguno, o varios (¿cuál atendía?): no se aprende nada de esta visita.
+            if (count($loaded) !== 1) {
+                return;
+            }
+            $controller = reset($loaded);
+            $values = self::requestValues();
+            $learned = self::learned();
+            $before = json_encode($learned);
+
+            // Parámetros con el nombre del controller y de la función.
+            $controllerParam = null;
+            foreach ($values as $name => $value) {
+                if ($name[0] !== '#' && in_array(self::compact($value), $controller['aliases'], true)) {
+                    $controllerParam = $name;
+                    break;
+                }
+            }
+            if ($controllerParam !== null) {
+                $learned['controller'] = $controllerParam;
+            }
+            foreach ($values as $name => $value) {
+                if ($name !== $controllerParam && $name[0] !== '#' && self::findMethod($controller, $value, false) !== null
+                    && ! in_array(self::compact($value), ['index'], true)) {
+                    $learned['action'] = $name;
+                    break;
+                }
+            }
+
+            // Valores que no se parecen al controller: se anota qué controller abrió cada uno.
+            if ($controllerParam === null) {
+                foreach ($values as $name => $value) {
+                    if ($name[0] === '#' || count($learned['routes']) >= 20 && ! isset($learned['routes'][$name])) {
+                        continue;
+                    }
+                    $routes = $learned['routes'][$name] ?? [];
+                    if (isset($routes[$value]) && $routes[$value] !== $controller['class']) {
+                        $routes[$value] = '!';
+                    } elseif (! isset($routes[$value]) && count($routes) < 300) {
+                        $routes[$value] = $controller['class'];
+                    }
+                    $learned['routes'][$name] = $routes;
+                }
+            }
+
+            if (json_encode($learned) !== $before) {
+                self::cachePut('route:learned', $learned, 90 * 86400);
+            }
         }
 
         /** El controller por su nombre: "ventas", "Ventas", "VentasController", "ventas_controller"... */
@@ -1110,12 +1621,24 @@ HTML;
             return null;
         }
 
-        /** La función pedida, o "index" si no se pidió ninguna y existe; null si no es del controller. */
-        private static function findMethod(array $controller, ?string $method): ?string
+        /**
+         * La función de un controller por su nombre ("anular", "Anular", "ver_detalle"...).
+         * Sin nombre (o si no existe y $index es true), "index" si el controller la tiene.
+         */
+        private static function findMethod(array $controller, ?string $method, bool $index = true): ?string
         {
-            $wanted = self::compact($method ?? 'index');
+            foreach ($method !== null ? [$method] : [] as $wanted) {
+                foreach ($controller['methods'] as $name) {
+                    if (self::compact($name) === self::compact($wanted)) {
+                        return $name;
+                    }
+                }
+            }
+            if ($method !== null && ! $index) {
+                return null;
+            }
             foreach ($controller['methods'] as $name) {
-                if (self::compact($name) === $wanted) {
+                if (strtolower($name) === 'index') {
                     return $name;
                 }
             }
@@ -1146,7 +1669,7 @@ HTML;
             if ($controllers !== null && ! $fresh) {
                 return $controllers;
             }
-            $cached = $fresh ? null : self::cacheGet('controllers:v1');
+            $cached = $fresh ? null : self::cacheGet('controllers:v3');
             if (is_array($cached)) {
                 return $controllers = $cached;
             }
@@ -1168,6 +1691,7 @@ HTML;
                     continue;
                 }
                 $relative = str_replace('\\', '/', substr($file->getRealPath(), strlen($root) + 1));
+                $folder = self::controllerFolder($relative);
                 $inDir = (bool) array_intersect(array_map('strtolower', explode('/', dirname($relative))), self::CONTROLLER_DIRS);
                 $named = (bool) preg_match('/(controller|controlador)$/i', $file->getBasename('.php'));
                 if (! $inDir && ! $named) {
@@ -1184,10 +1708,11 @@ HTML;
                     if (! $words || in_array($words[0], $ignored, true) || in_array(implode('-', $words), $ignored, true)) {
                         continue;
                     }
-                    $key = implode('-', $words);
+                    $key = implode('-', array_merge($folder ?? [], ['_'], $words));
                     $found[$key] = [
                         'class' => $class,
                         'file' => $relative,
+                        'folder' => $folder,
                         'words' => $words,
                         'label' => ucfirst(implode(' ', $words)),
                         'aliases' => array_values(array_unique([self::compact($class), self::compact($base)])),
@@ -1197,9 +1722,28 @@ HTML;
             }
             ksort($found);
             $controllers = array_values($found);
-            self::cachePut('controllers:v1', $controllers, 3600);
+            self::cachePut('controllers:v3', $controllers, 3600);
 
             return $controllers;
+        }
+
+        /**
+         * Carpeta del controller que hace de módulo con 'carpeta': la primera que no solo
+         * agrupa (src, app, modulos... ni controllers/). Sin ella, null.
+         *   modulos/ventas/controllers/FacturaController.php -> ['ventas']
+         *   app/controllers/ClientesController.php           -> null
+         */
+        private static function controllerFolder(string $relative): ?array
+        {
+            $skip = array_map('strtolower', array_merge(self::GROUP_DIRS, self::CONTROLLER_DIRS, CONFIG['group_dirs'] ?? []));
+            foreach (array_slice(explode('/', $relative), 0, -1) as $dir) {
+                $words = self::words($dir);
+                if ($words && ! in_array(strtolower($dir), $skip, true) && ! preg_match('/^v\d+$/', strtolower($dir))) {
+                    return $words;
+                }
+            }
+
+            return null;
         }
 
         /**
@@ -1579,6 +2123,340 @@ HTML;
             }
         }
     }
+
+    // ----- MenuParser: copia de flags-client/src/MenuParser.php -----
+
+    /**
+     * Lee el menú de un sistema en sus plantillas (Blade, o PHP con HTML) sin ejecutarlas:
+     * cada enlace del menú con los títulos de los grupos que lo contienen.
+     *
+     *   <li class="nav-header">VENTAS</li>                       [
+     *   <li><a href="#">Facturación</a>                             ['labels' => ['Ventas', 'Facturación › Facturas'],
+     *     <ul><li><a href="{{ route('facturas.index') }}">           'href' => "{{ route('facturas.index') }}"],
+     *       Facturas</a></li></ul></li>                           ]
+     *
+     * Entiende las formas habituales: listas anidadas (AdminLTE, treeview), desplegables
+     * (dropdown-menu), bloques plegables (collapse) y títulos de sección (nav-header,
+     * dropdown-header, h6). Como mucho dos niveles: el grupo de fuera y el enlace (los
+     * grupos intermedios van en el nombre del enlace).
+     *
+     * Copia de flags-client/src/MenuParser.php (el paquete de Laravel): si se cambia allí, hay
+     * que cambiarla aquí igual (los tests de la tienda comparan las dos).
+     */
+    final class MenuParser
+    {
+        /** Pistas de que un elemento (o el archivo) es un menú. */
+        private const MENU_HINT = '/menu|sidebar|side-?nav|navbar|nav-?bar|navigation|navegacion|treeview|dropdown|barra|lateral/i';
+
+        /** Pistas de que un elemento contiene un submenú. */
+        private const CONTAINER_HINT = '/(^|\s)(collapse|dropdown-menu|submenu|sub-menu|nav-treeview|treeview-menu|menu-sub|nav-second-level|nav-third-level|children|hijos|submenu-\w+)(\s|$)/i';
+
+        /** El logo o nombre del sistema arriba del menú: no es una opción del menú. */
+        private const BRAND_HINT = '/brand|logo/i';
+
+        /** Lo que no es parte del nombre: contadores, iconos, flechas, textos para lectores de pantalla. */
+        private const SKIP_HINT = '/badge|sr-only|visually-hidden|caret|arrow|tooltip|count|contador/i';
+
+        /**
+         * Enlaces del menú de una plantilla, en el orden del archivo.
+         *
+         * @param  bool  $wholeFile  el archivo entero es un menú (se llama menu.php, sidebar.blade.php...)
+         * @return list<array{labels: list<string>, href: string}>
+         */
+        public static function parse(string $source, bool $wholeFile = false): array
+        {
+            if (stripos($source, '<a') === false || ! class_exists(\DOMDocument::class) || ! function_exists('mb_strlen')) {
+                return [];
+            }
+
+            $codes = [];
+            $html = self::protectCode($source, $codes);
+
+            $dom = new \DOMDocument;
+            $previous = libxml_use_internal_errors(true);
+            $dom->loadHTML('<meta http-equiv="Content-Type" content="text/html; charset=utf-8"><div id="__flags_root">'.$html.'</div>');
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+
+            $links = [];
+            foreach ((new \DOMXPath($dom))->query('//a[@href]') ?: [] as $a) {
+                if (! $a instanceof \DOMElement) {
+                    continue;
+                }
+                $href = trim(self::restore($a->getAttribute('href'), $codes, true));
+                if (! self::isLink($href) || (! $wholeFile && ! self::insideMenu($a)) || self::isBrand($a)) {
+                    continue;
+                }
+                $label = self::label($a, $codes);
+                if ($label === '') {
+                    continue;
+                }
+                $links[] = ['labels' => [...self::groups($a, $codes), $label], 'href' => $href];
+            }
+
+            return self::tidy($links);
+        }
+
+        /**
+         * El código (PHP, Blade) se cambia por marcas __FX0__ que se recuperan después: así el
+         * HTML se puede leer sin ejecutar nada. Del PHP se conserva el HTML de sus cadenas
+         * (echo '<li><a href="ventas.php">Ventas</a></li>') y las directivas de Blade
+         * (@if, @can, @flag...) se quitan.
+         *
+         * @param  list<string>  $codes
+         */
+        private static function protectCode(string $source, array &$codes): string
+        {
+            $mark = function (string $code) use (&$codes): string {
+                $codes[] = $code;
+
+                return '__FX'.(count($codes) - 1).'__';
+            };
+
+            $source = preg_replace('/\{\{--.*?--\}\}/s', '', $source) ?? $source;
+
+            // PHP: el HTML de sus cadenas, o una marca.
+            $source = preg_replace_callback('/<\?(?:php\b|=)?(.*?)(?:\?>|\z)/s', function (array $m) use ($mark) {
+                $html = '';
+                if (preg_match_all('/\'((?:[^\'\\\\]|\\\\.)*)\'|"((?:[^"\\\\]|\\\\.)*)"/s', $m[1], $strings, PREG_SET_ORDER)) {
+                    foreach ($strings as $string) {
+                        $text = stripslashes($string[2] ?? '') ?: stripslashes($string[1]);
+                        if (strpbrk($text, '<>') !== false) {
+                            $html .= $text;
+                        }
+                    }
+                }
+
+                return $html !== '' ? $html : $mark($m[0]);
+            }, $source) ?? $source;
+
+            $source = preg_replace_callback('/\{!!.*?!!\}|\{\{.*?\}\}/s', fn (array $m) => $mark($m[0]), $source) ?? $source;
+
+            // Directivas de Blade, con sus paréntesis: @if(...), @class([...]), @endif...
+            return preg_replace('/(?<![\w@.])@[a-zA-Z]+(\s*\((?:[^()]++|(?1))*\))?/', '', $source) ?? $source;
+        }
+
+        /**
+         * Devuelve el código a su sitio. En los nombres ($asCode = false) solo queda el texto
+         * de las traducciones: {{ __('Ventas') }} -> "Ventas"; el resto del código se quita.
+         *
+         * @param  list<string>  $codes
+         */
+        private static function restore(string $text, array $codes, bool $asCode = false): string
+        {
+            return preg_replace_callback('/__FX(\d+)__/', function (array $m) use ($codes, $asCode) {
+                $code = $codes[(int) $m[1]] ?? '';
+                if ($asCode) {
+                    return $code;
+                }
+                if (preg_match('/(?:\b__|\btrans|\blang|\b_e|\bgettext|\b_)\(\s*[\'"]([^\'"]+)[\'"]/', $code, $t)) {
+                    // 'menu.ventas' -> "ventas"
+                    return str_contains($t[1], ' ') ? $t[1] : ucfirst(str_replace(['_', '-'], ' ', (string) substr((string) strrchr('.'.$t[1], '.'), 1)));
+                }
+
+                return ' ';
+            }, $text) ?? $text;
+        }
+
+        private static function isLink(string $href): bool
+        {
+            return $href !== '' && ! preg_match('/^(#|javascript:|mailto:|tel:|data:)/i', $href);
+        }
+
+        /** ¿Está en un menú? Un <nav>, <aside>, role="navigation" o algo con class/id de menú. */
+        private static function insideMenu(\DOMElement $element): bool
+        {
+            for ($node = $element; $node instanceof \DOMElement; $node = $node->parentNode) {
+                if (in_array(strtolower($node->tagName), ['nav', 'aside'], true) || $node->getAttribute('role') === 'navigation'
+                    || preg_match(self::MENU_HINT, $node->getAttribute('class').' '.$node->getAttribute('id'))) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /** Nombre del enlace: su texto sin iconos ni contadores, o su title. */
+        private static function label(\DOMElement $a, array $codes): string
+        {
+            $text = self::clean(self::restore(self::text($a), $codes));
+
+            return $text !== '' ? $text : self::clean($a->getAttribute('title') ?: $a->getAttribute('aria-label'));
+        }
+
+        /**
+         * Títulos de los grupos que contienen el enlace, de fuera hacia dentro: el título de
+         * cada submenú (lo que va justo antes de la lista: <a href="#">Ventas</a><ul>...) y los
+         * títulos de sección que van antes (<li class="nav-header">VENTAS</li>).
+         *
+         * @return list<string>
+         */
+        private static function groups(\DOMElement $a, array $codes): array
+        {
+            $groups = [];
+            for ($node = $a; $node instanceof \DOMElement && $node->getAttribute('id') !== '__flags_root'; $node = $node->parentNode) {
+                $tag = strtolower($node->tagName);
+                if ($tag === 'a' || $tag === 'li') {
+                    $header = self::header($node, $codes);
+                    if ($header !== '') {
+                        array_unshift($groups, $header);
+                    }
+                }
+                if ($node !== $a && self::isContainer($node)) {
+                    $title = self::containerTitle($node, $codes);
+                    if ($title !== '') {
+                        array_unshift($groups, $title);
+                    }
+                }
+            }
+
+            return $groups;
+        }
+
+        /** Título de sección antes del elemento, entre sus hermanos: el primero sin enlaces y con texto. */
+        private static function header(\DOMElement $element, array $codes): string
+        {
+            for ($node = $element->previousSibling; $node !== null; $node = $node->previousSibling) {
+                if (! $node instanceof \DOMElement) {
+                    continue;
+                }
+                if (self::hasLink($node, $codes) || self::isContainer($node)) {
+                    continue;
+                }
+                $tag = strtolower($node->tagName);
+                $isTitle = in_array($tag, ['li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'dt', 'strong', 'b'], true)
+                    || preg_match('/header|title|heading|titulo|seccion|section|label|divider-text/i', $node->getAttribute('class'));
+                if ($isTitle) {
+                    $text = self::clean(self::restore(self::text($node), $codes));
+                    if ($text !== '') {
+                        return $text;
+                    }
+                }
+            }
+
+            return '';
+        }
+
+        /** Título de un submenú: lo que va justo antes de él (el botón que lo abre), sin enlace real. */
+        private static function containerTitle(\DOMElement $container, array $codes): string
+        {
+            for ($node = $container->previousSibling; $node !== null; $node = $node->previousSibling) {
+                if ($node instanceof \DOMText && trim($node->nodeValue ?? '') === '') {
+                    continue;
+                }
+                if (! $node instanceof \DOMElement || self::hasLink($node, $codes)) {
+                    return '';
+                }
+
+                return self::clean(self::restore(self::text($node), $codes));
+            }
+
+            return '';
+        }
+
+        private static function isContainer(\DOMElement $element): bool
+        {
+            $tag = strtolower($element->tagName);
+
+            return in_array($tag, ['ul', 'ol', 'menu'], true)
+                || (in_array($tag, ['div', 'section', 'nav'], true) && preg_match(self::CONTAINER_HINT, $element->getAttribute('class')));
+        }
+
+        private static function isBrand(\DOMElement $a): bool
+        {
+            $parent = $a->parentNode;
+
+            return (bool) preg_match(self::BRAND_HINT, $a->getAttribute('class').' '.$a->getAttribute('id')
+                .($parent instanceof \DOMElement ? ' '.$parent->getAttribute('class') : ''));
+        }
+
+        /** ¿Tiene (o es) un enlace a otra página? Los href="#" que abren submenús no cuentan. */
+        private static function hasLink(\DOMElement $element, array $codes): bool
+        {
+            $anchors = strtolower($element->tagName) === 'a' ? [$element] : iterator_to_array($element->getElementsByTagName('a'));
+            foreach ($anchors as $anchor) {
+                if ($anchor instanceof \DOMElement && self::isLink(trim(self::restore($anchor->getAttribute('href'), $codes, true)))) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /** Texto visible, sin iconos, contadores ni submenús. */
+        private static function text(\DOMNode $node): string
+        {
+            if ($node instanceof \DOMText) {
+                return $node->nodeValue ?? '';
+            }
+            if (! $node instanceof \DOMElement) {
+                return '';
+            }
+            $tag = strtolower($node->tagName);
+            if (in_array($tag, ['i', 'svg', 'img', 'script', 'style', 'ul', 'ol', 'select', 'input'], true)
+                || preg_match(self::SKIP_HINT, $node->getAttribute('class')) || self::isContainer($node)) {
+                return '';
+            }
+            $text = '';
+            foreach ($node->childNodes as $child) {
+                $text .= ' '.self::text($child);
+            }
+
+            return $text;
+        }
+
+        /** "  VENTAS : " -> "Ventas" */
+        private static function clean(string $text): string
+        {
+            $text = trim((string) preg_replace('/\s+/u', ' ', html_entity_decode($text, ENT_QUOTES, 'UTF-8')), " \t\n\r\0\x0B:»«•·>-|");
+            if ($text === '' || ! preg_match('/\pL/u', $text) || mb_strlen($text) > 60) {
+                return '';
+            }
+            // Todo en mayúsculas (títulos de sección): "VENTAS" -> "Ventas".
+            if (mb_strlen($text) > 3 && $text === mb_strtoupper($text)) {
+                $text = mb_strtoupper(mb_substr($text, 0, 1)).mb_strtolower(mb_substr($text, 1));
+            }
+
+            return $text;
+        }
+
+        /**
+         * Sin repetidos seguidos ("Ventas › Ventas"), sin el título que llevan TODOS los enlaces
+         * (el nombre del sistema encima del menú) y como mucho dos niveles.
+         *
+         * @param  list<array{labels: list<string>, href: string}>  $links
+         * @return list<array{labels: list<string>, href: string}>
+         */
+        private static function tidy(array $links): array
+        {
+            foreach ($links as $i => $link) {
+                $labels = [];
+                foreach ($link['labels'] as $label) {
+                    if ($labels === [] || mb_strtolower(end($labels)) !== mb_strtolower($label)) {
+                        $labels[] = $label;
+                    }
+                }
+                $links[$i]['labels'] = $labels;
+            }
+
+            $first = $links[0]['labels'][0] ?? null;
+            if ($first !== null && count($links) >= 3
+                && array_filter($links, fn (array $link) => count($link['labels']) < 2 || $link['labels'][0] !== $first) === []) {
+                foreach ($links as $i => $link) {
+                    array_shift($links[$i]['labels']);
+                }
+            }
+
+            foreach ($links as $i => $link) {
+                if (count($link['labels']) > 2) {
+                    $links[$i]['labels'] = [$link['labels'][0], implode(' › ', array_slice($link['labels'], 1))];
+                }
+            }
+
+            return $links;
+        }
+    }
+    // ----- fin de MenuParser -----
 }
 
 namespace {

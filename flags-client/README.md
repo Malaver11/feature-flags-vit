@@ -1,6 +1,6 @@
 # flags-portal/client
 
-Cliente Laravel del portal de feature flags. Conecta cualquier sistema **Laravel 12 o 13 con PHP 8.3+**
+Cliente Laravel del portal de feature flags. Conecta cualquier sistema **Laravel 11, 12 o 13 con PHP 8.2+**
 sin cambiar su código: se instala, se pone el token y el portal descubre solo sus
 módulos (a partir de sus URL) y los flags que use.
 
@@ -11,23 +11,23 @@ módulos (a partir de sus URL) y los flags que use.
    paquete, `INSTALAR.md` y `flags.env` con el token.
 2. Desde la raíz del sistema, copiar la carpeta `flags-client` del zip **dentro de `packages/`**
    (tiene que quedar `packages/flags-client/composer.json`) e instalarlo:
-    ```bash
-    mkdir -p packages
-    cp -r /ruta/del/zip/descomprimido/flags-client packages/
-    composer config repositories.flags-client path packages/flags-client
-    composer require flags-portal/client:@dev
-    ```
+   ```bash
+   mkdir -p packages
+   cp -r /ruta/del/zip/descomprimido/flags-client packages/
+   composer config repositories.flags-client path packages/flags-client
+   composer require flags-portal/client:@dev
+   ```
 3. Añadir a su `.env` el contenido de `flags.env`:
-    ```
-    FLAGS_URL=http://localhost:8000
-    FLAGS_TOKEN=el-token-del-portal
-    ```
-    `flags.env` trae además, comentada, la línea `FLAGS_ENVIRONMENT=...` del ambiente del token, por si el
-    `APP_ENV` del servidor no coincide. Normalmente no hace falta.
+   ```
+   FLAGS_URL=http://localhost:8000
+   FLAGS_TOKEN=el-token-del-portal
+   ```
+   `flags.env` trae además, comentada, la línea `FLAGS_ENVIRONMENT=...` del ambiente del token, por si el
+   `APP_ENV` del servidor no coincide. Normalmente no hace falta.
 4. Comprobar:
-    ```bash
-    php artisan flags:status
-    ```
+   ```bash
+   php artisan flags:status
+   ```
 5. Un Admin aprueba la aplicación en el portal. Hasta entonces, cada flag vale su valor por defecto.
 
 Laravel registra el paquete solo (package discovery). Si el sistema lo tiene desactivado, añadir
@@ -74,17 +74,50 @@ Este paquete es solo para Laravel. Para sistemas PHP sin framework ni Composer e
 `standalone/flags.php`: un solo archivo que se copia en la raíz del sistema y se carga con una línea
 (`require_once __DIR__ . '/flags.php';`). El portal lo entrega con la URL, el token y su ambiente
 (`'environment'`) ya puestos al elegir **PHP sin framework** en el diálogo del token. Sus instrucciones están al principio del archivo.
+Allí también se puede usar el modo por controller: `'by' => 'controller'` en su `CONFIG` (ver abajo).
 
 ## Módulos (automático)
 
-Al conectarse, el paquete recorre las rutas del sistema y agrupa las URL por su primer tramo:
+Al conectarse, el paquete recorre las rutas del sistema y las organiza en módulos y submódulos.
 
-| Rutas del sistema                                          | Módulo en el portal     |
-| ---------------------------------------------------------- | ----------------------- |
-| `/productos`, `/productos/crear`, `/productos/{id}/editar` | `modulo-productos`      |
-| `/reportes/ventas`, `/reportes/stock`                      | `modulo-reportes`       |
-| `/api/clientes`, `/api/clientes/{id}`                      | `modulo-api-clientes`   |
-| `/admin/usuarios`                                          | `modulo-admin-usuarios` |
+### Primero, el menú del sistema
+
+Si el sistema tiene su menú en las vistas Blade, **los módulos siguen el menú**: cada sección y cada
+opción es un módulo, con el nombre que ve el usuario, y las funciones del controller al que lleva la
+opción van debajo. Se lee sin ejecutar las vistas.
+
+```blade
+<li class="nav-header">VENTAS</li>
+<li><a href="{{ route('facturas.index') }}">Facturas</a></li>
+```
+
+| En el código | En el portal |
+|---|---|
+| sección `VENTAS` | Módulo *Ventas* (`modulo-ventas`) |
+| opción *Facturas* → `FacturaController` | Submódulo *Ventas › Facturas* (`modulo-ventas-facturas`) |
+| `FacturaController@anular` | *Ventas › Facturas › Anular* (`modulo-ventas-facturas-anular`) |
+
+- Entiende listas anidadas (AdminLTE, treeview), desplegables (`dropdown-menu`), bloques plegables
+  (`collapse`) y títulos de sección (`nav-header`, `dropdown-header`, `h6`). Los enlaces pueden ser
+  `route('…')`, `url('…')`, `action(…)` o una URL. Cuenta lo que está dentro de un `<nav>`, `<aside>` o
+  algo con clase de menú (`sidebar`, `navbar`, `menu`…), o en un archivo que se llama `menu`, `sidebar`, `nav`…
+- Si otra opción lleva a otra función del mismo controller, esa función toma el nombre de la opción
+  (*Reportes › Movimientos por producto*).
+- Lo que no está en el menú sigue la regla de `FLAGS_MODULES_BY` (abajo). Los menús que se arman en el
+  navegador (Vue, React, Inertia) o con datos de la base de datos no se pueden leer así.
+- `php artisan flags:status --modules` dice cuántas opciones del menú encontró. `FLAGS_MODULES_MENU=false`
+  para no leer el menú.
+
+### Lo que no está en el menú: por URL
+
+Con `FLAGS_MODULES_BY=url`, el paquete agrupa las URL por su primer tramo:
+
+| Rutas del sistema | Módulo en el portal |
+|---|---|
+| `/productos`, `/productos/crear`, `/productos/{id}/editar` | `modulo-productos` |
+| `/reportes/ventas`, `/reportes/stock` | `modulo-reportes` |
+| `/api/clientes`, `/api/clientes/{id}` | `modulo-api-clientes` |
+| `/admin/usuarios` | `modulo-admin-usuarios` |
 
 - Se crean **encendidos**: el sistema funciona igual que antes.
 - Si en el portal se apaga un módulo, todas sus URL muestran el aviso **"Función no disponible"**
@@ -102,6 +135,48 @@ Al conectarse, el paquete recorre las rutas del sistema y agrupa las URL por su 
   sesión (`login`, `logout`, `password`, `register`…) y herramientas internas (`telescope`, `horizon`…).
 - Para no tratar otros tramos como módulo: `'modules' => ['ignore' => ['ayuda']]` en `config/flags.php`.
 - Para desactivar la detección: `FLAGS_MODULES=false`.
+
+### Por controller y por carpeta
+
+Con `FLAGS_MODULES_BY=controller` en el `.env` (y `php artisan config:clear`) **solo cuentan los
+controllers**: cada controller es un módulo y cada una de sus funciones, un submódulo.
+
+| En el código | En el portal |
+|---|---|
+| `VentasController` | Módulo *Ventas* (`modulo-ventas`) |
+| `VentasController@index` | Submódulo *Listado* (`modulo-ventas-index`) |
+| `VentasController@anular` | Submódulo *Anular* (`modulo-ventas-anular`) |
+| `Admin\UsuarioController` | Módulo *Admin › Usuario* (`modulo-admin-usuario`) |
+| `Modules\Facturas\Http\Controllers\FacturaController` | Módulo *Factura* (`modulo-factura`) |
+| `create` + `store`, `edit` + `update` | Un solo submódulo: *Alta* (`-alta`) y *Edición* (`-edicion`) |
+
+- Apagar una función bloquea solo sus rutas; apagar el controller, todas las suyas.
+- `FLAGS_MODULES_BY=carpeta`: la carpeta del controller va delante, carpeta › controller › función
+  (`Ventas\FacturaController@anular` → `modulo-ventas` › `modulo-ventas-factura` › `modulo-ventas-factura-anular`;
+  `Modules\Ventas\Http\Controllers\...` también va a la carpeta *Ventas*). Las carpetas que solo agrupan
+  (`Admin`, `Api`, `V1`... las de `group_prefixes`) no cuentan.
+- Las rutas sin controller del propio sistema (closures, `Route::view`, paquetes de `vendor/`) **no son
+  módulos**: no aparecen en el portal y nunca se bloquean. Tampoco los controllers de `Auth\`.
+- `php artisan flags:status --modules` muestra lo detectado y avisa si la configuración está en caché
+  (entonces el `.env` no se lee hasta `php artisan config:clear`).
+
+**PHP sin framework:** `'by' => 'controller'` en el `CONFIG` de `flags.php`. Son controllers las clases
+`XxxController` / `XxxControlador` y las de las carpetas `controllers/` o `controladores/`; sus funciones
+públicas son los submódulos (con las mismas parejas *Alta* y *Edición* que en Laravel). El controller y la
+función de cada visita se averiguan solos, sin configurar nombres de parámetros:
+- un valor de la petición que nombra un controller y otro que nombra una de sus funciones, en cualquier
+  parámetro o tramo de la URL (`?controller=ventas&action=anular`, `?m=ventas&op=anular`, `/ventas/anular`);
+- el archivo del controller, si se entra directo (`controllers/VentasController.php?a=anular`);
+- la clase que el sistema pide a su autoload;
+- lo aprendido: al terminar cada visita se mira qué controller se cargó de verdad y qué parámetro lo
+  indicaba (`?p=fact` → `FacturaController`). Un parámetro cuenta cuando llevó a dos o más controllers
+  distintos y nunca un mismo valor a dos distintos (así `?id=5` no cuenta). Solo la primera visita de una
+  forma nueva pasa sin comprobar.
+
+Para no depender de nada de eso: `Flags::controller('Ventas', 'anular');` en el router del sistema.
+`php flags.php` muestra el árbol detectado.
+Con `'by' => 'carpeta'`, además, la carpeta del controller es el módulo: carpeta › controller › función
+(`ventas/FacturaController.php::anular` → `modulo-ventas` › `modulo-ventas-factura` › `modulo-ventas-factura-anular`).
 
 Esto controla pantallas y URL completas. Para apagar algo **dentro** de una pantalla (un botón, un
 cálculo) hace falta preguntar por el flag en el código, como se explica abajo.
@@ -174,42 +249,42 @@ Sin email ni nombre, en el portal solo se puede buscar por ID.
 
 `php artisan vendor:publish --tag=flags-config` crea `config/flags.php`:
 
-| Clave                    | `.env`                  | Por defecto        | Para qué                                                                                                      |
-| ------------------------ | ----------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `url`                    | `FLAGS_URL`             | —                  | Dirección del portal.                                                                                         |
-| `token`                  | `FLAGS_TOKEN`           | —                  | Token de la aplicación para este ambiente.                                                                    |
-| `environment`            | `FLAGS_ENVIRONMENT`     | según `APP_ENV`    | `development`, `staging` o `production` (`local` → `development`). Tiene que ser el del token.                |
-| `cache_ttl`              | `FLAGS_CACHE_TTL`       | 30                 | Segundos que se guarda la respuesta del portal.                                                               |
-| `timeout`                | `FLAGS_TIMEOUT`         | 2                  | Segundos máximos de espera al portal.                                                                         |
-| `role`                   | `FLAGS_ROLE_ATTRIBUTE`  | `null`             | Atributo del usuario con su rol.                                                                              |
-| `email`                  | `FLAGS_EMAIL_ATTRIBUTE` | `email`            | Atributo del usuario con su email, para elegir usuarios concretos en el portal. Vacío = no se envía.          |
-| `name`                   | `FLAGS_NAME_ATTRIBUTE`  | `name`             | Atributo del usuario con su nombre, para el mismo buscador. Vacío = no se envía.                              |
-| `roles`                  | —                       | `[]`               | Nombres legibles: `['admin' => 'Administrador']`.                                                             |
-| `flags`                  | —                       | `[]`               | Nombre, descripción y valor por defecto: `['module-stock' => ['name' => 'Módulo Stock', 'default' => true]]`. |
-| `modules.enabled`        | `FLAGS_MODULES`         | `true`             | Detectar módulos por URL y bloquear los apagados.                                                             |
-| `modules.prefix`         | —                       | `modulo-`          | Prefijo de la key de cada módulo.                                                                             |
-| `modules.group_prefixes` | —                       | `['api', 'admin']` | Tramos que agrupan por el segundo: `/api/clientes` → `modulo-api-clientes`.                                   |
-| `modules.ignore`         | —                       | `[]`               | Primeros tramos que no son módulo (además de los de inicio de sesión).                                        |
+| Clave | `.env` | Por defecto | Para qué |
+|---|---|---|---|
+| `url` | `FLAGS_URL` | — | Dirección del portal. |
+| `token` | `FLAGS_TOKEN` | — | Token de la aplicación para este ambiente. |
+| `environment` | `FLAGS_ENVIRONMENT` | según `APP_ENV` | `development`, `staging` o `production` (`local` → `development`). Tiene que ser el del token. |
+| `cache_ttl` | `FLAGS_CACHE_TTL` | 30 | Segundos que se guarda la respuesta del portal. |
+| `timeout` | `FLAGS_TIMEOUT` | 2 | Segundos máximos de espera al portal. |
+| `role` | `FLAGS_ROLE_ATTRIBUTE` | `null` | Atributo del usuario con su rol. |
+| `email` | `FLAGS_EMAIL_ATTRIBUTE` | `email` | Atributo del usuario con su email, para elegir usuarios concretos en el portal. Vacío = no se envía. |
+| `name` | `FLAGS_NAME_ATTRIBUTE` | `name` | Atributo del usuario con su nombre, para el mismo buscador. Vacío = no se envía. |
+| `roles` | — | `[]` | Nombres legibles: `['admin' => 'Administrador']`. |
+| `flags` | — | `[]` | Nombre, descripción y valor por defecto: `['module-stock' => ['name' => 'Módulo Stock', 'default' => true]]`. |
+| `modules.enabled` | `FLAGS_MODULES` | `true` | Detectar módulos por URL y bloquear los apagados. |
+| `modules.prefix` | — | `modulo-` | Prefijo de la key de cada módulo. |
+| `modules.group_prefixes` | — | `['api', 'admin']` | Tramos que agrupan por el segundo: `/api/clientes` → `modulo-api-clientes`. |
+| `modules.ignore` | — | `[]` | Primeros tramos que no son módulo (además de los de inicio de sesión). |
 
 ## Qué pasa si…
 
-| Situación                                   | Resultado                                                                                                                      |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Falta `FLAGS_URL` o `FLAGS_TOKEN`           | El sistema funciona con los valores por defecto.                                                                               |
-| La aplicación está pendiente o desconectada | Valores por defecto; igualmente informa sus flags al portal.                                                                   |
-| El portal no responde                       | Valores por defecto; no se reintenta informar (no añade esperas).                                                              |
-| El token es de otro ambiente                | El portal responde 403: valores por defecto y un `Log::error` (como mucho cada 10 min). `flags:status` y `flags:check` fallan. |
-| Usuario sin sesión                          | Se consulta como el usuario `guest`.                                                                                           |
+| Situación | Resultado |
+|---|---|
+| Falta `FLAGS_URL` o `FLAGS_TOKEN` | El sistema funciona con los valores por defecto. |
+| La aplicación está pendiente o desconectada | Valores por defecto; igualmente informa sus flags al portal. |
+| El portal no responde | Valores por defecto; no se reintenta informar (no añade esperas). |
+| El token es de otro ambiente | El portal responde 403: valores por defecto y un `Log::error` (como mucho cada 10 min). `flags:status` y `flags:check` fallan. |
+| Usuario sin sesión | Se consulta como el usuario `guest`. |
 
 ## Métodos
 
-| Método                                   | Devuelve                                                                                                    |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Flags::enabled($key, $default = null)`  | `bool`                                                                                                      |
-| `Flags::disabled($key, $default = null)` | `bool`                                                                                                      |
-| `Flags::all()`                           | `['flag' => bool, ...]` del usuario actual                                                                  |
-| `Flags::status()`                        | Respuesta del portal con `ok`, `error`, `status`, `environment`, `user`, `role`, `flags`, `notices`         |
-| `Flags::upcoming()`                      | Cortes programados que hay que anunciar ya: `[['key', 'name', 'off_from', 'back_at'], ...]` (fechas Carbon) |
-| `Flags::backAt($key)`                    | Cuándo vuelve un flag apagado por un corte con aviso (Carbon), o `null`                                     |
-| `Flags::refresh()`                       | Olvida la caché del usuario actual                                                                          |
-| `Flags::sync()`                          | Envía al portal los flags y roles declarados                                                                |
+| Método | Devuelve |
+|---|---|
+| `Flags::enabled($key, $default = null)` | `bool` |
+| `Flags::disabled($key, $default = null)` | `bool` |
+| `Flags::all()` | `['flag' => bool, ...]` del usuario actual |
+| `Flags::status()` | Respuesta del portal con `ok`, `error`, `status`, `environment`, `user`, `role`, `flags`, `notices` |
+| `Flags::upcoming()` | Cortes programados que hay que anunciar ya: `[['key', 'name', 'off_from', 'back_at'], ...]` (fechas Carbon) |
+| `Flags::backAt($key)` | Cuándo vuelve un flag apagado por un corte con aviso (Carbon), o `null` |
+| `Flags::refresh()` | Olvida la caché del usuario actual |
+| `Flags::sync()` | Envía al portal los flags y roles declarados |
