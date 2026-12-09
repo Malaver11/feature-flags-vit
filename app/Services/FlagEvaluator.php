@@ -44,10 +44,18 @@ class FlagEvaluator
 
         // Submódulos: el padre manda. Si el módulo está apagado (para este usuario),
         // todo lo que está dentro también, aunque su propio interruptor esté encendido.
+        // En cadena: una función dentro de un controller dentro de una carpeta apagada.
+        $own = $result;
         foreach ($config as $key => $state) {
             $parent = $state['parent'] ?? null;
-            if ($parent !== null && isset($result[$parent]) && ! $result[$parent]) {
-                $result[$key] = false;
+            $seen = [$key => true];
+            while ($parent !== null && isset($own[$parent]) && ! isset($seen[$parent])) {
+                if (! $own[$parent]) {
+                    $result[$key] = false;
+                    break;
+                }
+                $seen[$parent] = true;
+                $parent = $config[$parent]['parent'] ?? null;
             }
         }
 

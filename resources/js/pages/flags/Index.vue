@@ -170,6 +170,36 @@ const byKey = computed(() =>
     Object.fromEntries(props.flags.map((flag) => [flag.key, flag])),
 );
 
+// Todo lo que cuelga de un flag, en orden: cada hijo seguido de lo suyo
+// (carpeta › controller › función).
+function withDescendants(flag: Flag, seen = new Set<string>()): Flag[] {
+    if (seen.has(flag.key)) {
+        return [];
+    }
+    seen.add(flag.key);
+
+    return [
+        flag,
+        ...(childrenOf.value[flag.key] ?? []).flatMap((child) =>
+            withDescendants(child, seen),
+        ),
+    ];
+}
+
+// Sus padres, del más cercano al de arriba del todo.
+function ancestorsOf(flag: Flag): Flag[] {
+    const list: Flag[] = [];
+    const seen = new Set([flag.key]);
+    let parent = flag.parent ? byKey.value[flag.parent] : undefined;
+    while (parent && !seen.has(parent.key)) {
+        list.push(parent);
+        seen.add(parent.key);
+        parent = parent.parent ? byKey.value[parent.parent] : undefined;
+    }
+
+    return list;
+}
+
 const isModule = (flag: Flag) =>
     flag.key.startsWith(MODULE_PREFIX) || !!childrenOf.value[flag.key];
 
@@ -264,7 +294,7 @@ function selectApplication(key: string) {
 // Lo que muestra la tabla, en orden: cada módulo seguido de sus submódulos.
 const visibleFlags = computed<Flag[]>(() => {
     const withChildren = (list: Flag[]) =>
-        list.flatMap((flag) => [flag, ...(childrenOf.value[flag.key] ?? [])]);
+        list.flatMap((flag) => withDescendants(flag));
 
     if (!ready.value) {
         return [];
@@ -284,7 +314,9 @@ const visibleFlags = computed<Flag[]>(() => {
             return withChildren([module]);
         }
 
-        return submodules.value.filter((f) => f.key === selectedSub.value);
+        return withChildren(
+            submodules.value.filter((f) => f.key === selectedSub.value),
+        );
     }
 
     return [...withChildren(modules.value), ...looseFlags.value];
@@ -294,14 +326,19 @@ const visibleFlags = computed<Flag[]>(() => {
 const visibleKeys = computed(
     () => new Set(visibleFlags.value.map((flag) => flag.key)),
 );
-const isNested = (flag: Flag) =>
-    !!flag.parent && visibleKeys.value.has(flag.parent);
+// Cuántos de sus padres están en la tabla: 1 = submódulo, 2 = función de un controller.
+const nestDepth = (flag: Flag) =>
+    ancestorsOf(flag).filter((parent) => visibleKeys.value.has(parent.key))
+        .length;
+const isNested = (flag: Flag) => nestDepth(flag) > 0;
 
 // Submódulo cuyo módulo está apagado en ese ambiente: el sistema lo recibe apagado.
+// Vale para cualquier nivel: una función dentro de una carpeta apagada también.
 function blockedByParent(flag: Flag, env: EnvironmentData): Flag | null {
-    const parent = flag.parent ? byKey.value[flag.parent] : undefined;
-
-    return parent && !parent.states[env.key]?.enabled ? parent : null;
+    return (
+        ancestorsOf(flag).find((parent) => !parent.states[env.key]?.enabled) ??
+        null
+    );
 }
 
 // ¿Algún sistema de la aplicación lee este ambiente (en las últimas 24 h)?
@@ -329,7 +366,7 @@ const overviewSearch = ref('');
 type OverviewTone = 'on' | 'partial' | 'off' | 'blocked';
 type OverviewRow = {
     flag: Flag;
-    nested: boolean;
+    depth: number;
     on: boolean;
     tone: OverviewTone;
     label: string;
@@ -386,14 +423,11 @@ const overviewAll = computed<OverviewRow[]>(() => {
     }
 
     return [
-        ...modules.value.flatMap((m) => [
-            m,
-            ...(childrenOf.value[m.key] ?? []),
-        ]),
+        ...modules.value.flatMap((m) => withDescendants(m)),
         ...looseFlags.value,
     ].map((flag) => ({
         flag,
-        nested: !!flag.parent && !!byKey.value[flag.parent],
+        depth: ancestorsOf(flag).length,
         ...overviewState(flag, env),
     }));
 });
@@ -427,19 +461,20 @@ const overviewToneClass: Record<OverviewTone, string> = {
 
 // "Ir": deja el selector en ese flag para editarlo en la tabla.
 async function overviewGo(flag: Flag) {
-    const parent = flag.parent ? byKey.value[flag.parent] : undefined;
+    // [el flag, su padre, ..., el módulo de arriba]
+    const chain = [flag, ...ancestorsOf(flag)];
+    const top = chain[chain.length - 1];
+    // El submódulo que va en el selector: el hijo directo del módulo (una función
+    // de un controller se ve dentro de su controller).
+    const sub = chain.length > 1 ? chain[chain.length - 2] : undefined;
 
-    selectedModule.value = parent
-        ? parent.key
-        : isModule(flag)
-          ? flag.key
-          : LOOSE;
+    selectedModule.value = sub ? top.key : isModule(flag) ? flag.key : LOOSE;
     overviewOpen.value = false;
 
     // Cambiar de módulo borra el submódulo elegido: se pone después.
     await nextTick();
-    if (parent) {
-        selectedSub.value = flag.key;
+    if (sub) {
+        selectedSub.value = sub.key;
     } else if (needsSub.value) {
         selectedSub.value = ALL;
     }
@@ -1469,7 +1504,12 @@ function saveMany() {
                                 :key="f.key"
                                 :value="f.key"
                             >
-                                {{ f.name }}
+                                {{ f.name
+                                }}{{
+                                    childrenOf[f.key]
+                                        ? ` · ${childrenOf[f.key].length} función(es)`
+                                        : ''
+                                }}
                             </option>
                         </optgroup>
                     </template>
@@ -1478,8 +1518,9 @@ function saveMany() {
             <p
                 class="text-xs text-muted-foreground sm:col-span-2 lg:col-span-3"
             >
-                Los submódulos salen debajo de su módulo. Si el módulo está
-                apagado, el sistema recibe apagado todo lo que hay dentro.
+                Los submódulos salen debajo de su módulo (y las funciones,
+                debajo de su controller). Si el módulo está apagado, el sistema
+                recibe apagado todo lo que hay dentro.
             </p>
         </div>
 
@@ -1614,7 +1655,8 @@ function saveMany() {
                         <td
                             class="p-3"
                             :class="{
-                                'pl-8': isNested(flag),
+                                'pl-8': nestDepth(flag) === 1,
+                                'pl-14': nestDepth(flag) >= 2,
                             }"
                         >
                             <div class="flex items-center gap-1 font-medium">
@@ -2855,8 +2897,9 @@ function saveMany() {
                         class="flex items-center gap-3 px-3 py-2"
                     >
                         <CornerDownRight
-                            v-if="row.nested"
-                            class="ml-2 size-4 shrink-0 text-muted-foreground"
+                            v-if="row.depth"
+                            class="size-4 shrink-0 text-muted-foreground"
+                            :class="row.depth > 1 ? 'ml-8' : 'ml-2'"
                         />
                         <div class="min-w-0 flex-1">
                             <div class="truncate font-medium">

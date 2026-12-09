@@ -589,4 +589,28 @@ class ApplicationTest extends TestCase
         $this->sync($token, [['key' => 'modulo-x', 'default' => true, 'parent' => 'modulo-x']])->assertOk();
         $this->assertNull(Feature::where('key', 'modulo-x')->value('parent_key'));
     }
+
+    public function test_a_function_inside_a_controller_inside_a_folder_goes_off_with_the_folder(): void
+    {
+        $token = $this->createAlmacen();
+        $this->almacen()->approve($this->admin());
+
+        // Carpeta › controller › función ('by' => 'carpeta' en flags.php). Los nietos
+        // llegan antes que el padre para comprobar que el orden no importa.
+        $this->sync($token, [
+            ['key' => 'modulo-ventas-factura-anular', 'default' => true, 'parent' => 'modulo-ventas-factura'],
+            ['key' => 'modulo-ventas-factura', 'default' => true, 'parent' => 'modulo-ventas'],
+            ['key' => 'modulo-ventas', 'default' => true, 'parent' => null],
+        ])->assertOk();
+        $this->flags($token)->assertJsonPath('flags.modulo-ventas-factura-anular', true);
+
+        $this->editFlag($this->admin(), 'modulo-ventas', 'development', [
+            'app' => 'almacen', 'enabled' => false, 'percentage' => 0, 'reason' => 'Cierre de ventas',
+        ])->assertSessionHasNoErrors();
+
+        $this->flags($token)
+            ->assertJsonPath('flags.modulo-ventas', false)
+            ->assertJsonPath('flags.modulo-ventas-factura', false)
+            ->assertJsonPath('flags.modulo-ventas-factura-anular', false);
+    }
 }
