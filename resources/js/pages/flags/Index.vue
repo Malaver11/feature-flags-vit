@@ -3,6 +3,8 @@ import { Head, Link, router, useForm, usePage, usePoll } from '@inertiajs/vue3';
 import {
     Archive,
     ArchiveRestore,
+    FolderPlus,
+    FolderTree,
     ArrowRightLeft,
     BellRing,
     CalendarClock,
@@ -25,6 +27,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
 import ChangeRequestController from '@/actions/App/Http/Controllers/ChangeRequestController';
 import FeatureFlagController from '@/actions/App/Http/Controllers/FeatureFlagController';
+import FlagMapController from '@/actions/App/Http/Controllers/FlagMapController';
 import ScheduledChangeController from '@/actions/App/Http/Controllers/ScheduledChangeController';
 import Heading from '@/components/Heading.vue';
 import InputError from '@/components/InputError.vue';
@@ -96,6 +99,13 @@ type Flag = {
     unused: boolean; // más de 30 días sin que el código lo consulte
     can_edit_description: boolean;
     can_manage: boolean; // caducidad y archivar (Admin y Developer)
+    // Editor del mapa
+    name_edited_by: string | null; // renombrado a mano (null = nombre del sistema)
+    parent_edited_by: string | null; // movido a mano (null = donde lo pone el sistema)
+    system_name: string | null; // el que informa el sistema
+    system_parent: string | null; // donde lo pone el sistema
+    group: boolean; // grupo creado en el portal (no está en el código)
+    can_organize: boolean;
     expires_on: string | null; // "2026-12-01"
     expired: boolean; // ya llegó la fecha
     states: Record<string, FlagState>; // ej. states['production']
@@ -135,6 +145,7 @@ const props = defineProps<{
     clientRoles: { value: string; label: string }[];
     // Por ambiente: cuándo lo consultó un sistema de la aplicación (null = nunca).
     readers: Record<string, { last: string; recent: boolean } | null>;
+    canOrganize: boolean; // editor del mapa: renombrar, mover, crear grupos
 }>();
 
 // ---------------- Selector de proyecto y módulo ----------------
@@ -729,6 +740,104 @@ const featureRoute = (flag: { key: string }) => ({
     application: props.application!.key,
     feature: flag.key,
 });
+
+// ---------------- Editor del mapa: acomodar y crear grupos ----------------
+// Lo que detecta el sistema se puede renombrar y mover a otro módulo. Lo acomodado a
+// mano se mantiene aunque el sistema vuelva a informar sus módulos.
+
+// "Ventas › Facturas": el camino de módulos hasta el flag, para elegir dónde ponerlo.
+const pathOf = (flag: Flag) =>
+    [...ancestorsOf(flag).reverse(), flag].map((f) => f.name).join(' › ');
+
+// Dónde se puede poner: cualquiera menos él mismo y lo que tiene dentro.
+function placesFor(flag: Flag | null) {
+    const inside = flag
+        ? new Set(withDescendants(flag).map((f) => f.key))
+        : new Set<string>();
+
+    return props.flags
+        .filter((f) => !inside.has(f.key))
+        .map((f) => ({ key: f.key, label: pathOf(f) }))
+        .sort((a, b) => a.label.localeCompare(b.label, 'es'));
+}
+
+const organizing = ref<Flag | null>(null);
+const mapForm = useForm({
+    name: '',
+    parent: '',
+    parent_from_system: false,
+});
+
+function openOrganize(flag: Flag) {
+    mapForm.defaults({
+        name: flag.name_edited_by || flag.group ? flag.name : '',
+        parent: flag.parent ?? '',
+        parent_from_system: false,
+    });
+    mapForm.reset();
+    mapForm.clearErrors();
+    organizing.value = flag;
+}
+
+const organizeOpen = computed({
+    get: () => organizing.value !== null,
+    set: (open: boolean) => {
+        if (!open) {
+            organizing.value = null;
+        }
+    },
+});
+
+const organizePlaces = computed(() => placesFor(organizing.value));
+const systemParentName = computed(() => {
+    const key = organizing.value?.system_parent;
+
+    return key ? (byKey.value[key]?.name ?? key) : null;
+});
+
+function saveOrganize() {
+    if (!organizing.value) {
+        return;
+    }
+
+    mapForm
+        .transform((data) => ({
+            name: data.name.trim() || null,
+            parent: data.parent || null,
+            parent_from_system: data.parent_from_system,
+        }))
+        .patch(FlagMapController.update.url(featureRoute(organizing.value)), {
+            preserveScroll: true,
+            onSuccess: () => (organizing.value = null),
+        });
+}
+
+const groupOpen = ref(false);
+const groupForm = useForm({ name: '', parent: '' });
+const groupPlaces = computed(() => placesFor(null));
+
+function openGroup() {
+    groupForm.reset();
+    groupForm.clearErrors();
+    groupOpen.value = true;
+}
+
+function saveGroup() {
+    groupForm
+        .transform((data) => ({
+            name: data.name.trim(),
+            parent: data.parent || null,
+        }))
+        .post(
+            FlagMapController.storeGroup.url({
+                application: props.application!.key,
+            }),
+            {
+                preserveScroll: true,
+                onSuccess: () => (groupOpen.value = false),
+            },
+        );
+}
 
 // "2026-12-01" -> "1 dic 2026". Se arma con año, mes y día: new Date("2026-12-01")
 // sería medianoche UTC y en América saldría el día anterior.
@@ -1392,6 +1501,15 @@ function saveMany() {
                 >
                     <ListChecks /> Encendidos y apagados
                 </Button>
+                <Button
+                    v-if="application && canOrganize"
+                    variant="outline"
+                    size="sm"
+                    title="Un módulo que no está en el código, para juntar cosas (por ejemplo Ventas)"
+                    @click="openGroup"
+                >
+                    <FolderPlus /> Nuevo grupo
+                </Button>
                 <Button v-if="application" variant="outline" size="sm" as-child>
                     <Link
                         :href="promoteShow({ query: { app: application.key } })"
@@ -1669,6 +1787,26 @@ function saveMany() {
                             <code class="text-xs text-muted-foreground">{{
                                 flag.key
                             }}</code>
+                            <p
+                                v-if="
+                                    flag.group ||
+                                    flag.name_edited_by ||
+                                    flag.parent_edited_by
+                                "
+                                class="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground italic"
+                            >
+                                <FolderTree class="size-3 shrink-0" />
+                                <template v-if="flag.group"
+                                    >Grupo creado en el portal</template
+                                >
+                                <template v-else
+                                    >Acomodado a mano por
+                                    {{
+                                        flag.name_edited_by ??
+                                        flag.parent_edited_by
+                                    }}</template
+                                >
+                            </p>
                             <form
                                 v-if="describing === flag.id"
                                 class="mt-2 grid max-w-xs gap-2"
@@ -1804,6 +1942,15 @@ function saveMany() {
                                     @click="openArchive(flag)"
                                 >
                                     <Archive class="size-3" /> Archivar
+                                </button>
+                                <button
+                                    v-if="flag.can_organize"
+                                    type="button"
+                                    class="inline-flex items-center gap-1 text-primary hover:underline"
+                                    title="Cambiar el nombre o ponerlo dentro de otro módulo"
+                                    @click="openOrganize(flag)"
+                                >
+                                    <FolderTree class="size-3" /> Acomodar
                                 </button>
                             </div>
 
@@ -2979,6 +3126,158 @@ function saveMany() {
                         "
                     >
                         Guardar
+                    </Button>
+                </DialogFooter>
+            </form>
+        </DialogContent>
+    </Dialog>
+
+    <!-- Editor del mapa: acomodar un flag o módulo -->
+    <Dialog v-model:open="organizeOpen">
+        <DialogContent v-if="organizing" class="sm:max-w-lg">
+            <DialogHeader>
+                <DialogTitle>Acomodar · {{ organizing.name }}</DialogTitle>
+                <DialogDescription>
+                    Solo cambia cómo se ve el mapa en el portal: los sistemas
+                    reciben lo mismo. Lo que acomodes aquí se mantiene aunque el
+                    sistema vuelva a informar sus módulos.
+                </DialogDescription>
+            </DialogHeader>
+
+            <form class="grid gap-4" @submit.prevent="saveOrganize">
+                <div class="grid gap-2">
+                    <Label for="map-name">Nombre</Label>
+                    <Input
+                        id="map-name"
+                        v-model="mapForm.name"
+                        maxlength="255"
+                        :placeholder="organizing.system_name ?? organizing.name"
+                    />
+                    <p
+                        v-if="!organizing.group"
+                        class="text-xs text-muted-foreground"
+                    >
+                        Vacío = el que informa el sistema ({{
+                            organizing.system_name ?? organizing.key
+                        }}).
+                    </p>
+                    <InputError :message="mapForm.errors.name" />
+                </div>
+
+                <div class="grid gap-2">
+                    <Label for="map-parent">Dentro de</Label>
+                    <select
+                        id="map-parent"
+                        v-model="mapForm.parent"
+                        :class="selectClass"
+                        :disabled="mapForm.parent_from_system"
+                    >
+                        <option value="">
+                            Arriba del todo (ningún módulo)
+                        </option>
+                        <option
+                            v-for="place in organizePlaces"
+                            :key="place.key"
+                            :value="place.key"
+                        >
+                            {{ place.label }}
+                        </option>
+                    </select>
+                    <label
+                        v-if="organizing.parent_edited_by"
+                        class="flex items-center gap-2 text-xs"
+                    >
+                        <input
+                            v-model="mapForm.parent_from_system"
+                            type="checkbox"
+                        />
+                        Volver a donde lo pone el sistema ({{
+                            systemParentName ?? 'arriba del todo'
+                        }})
+                    </label>
+                    <p class="text-xs text-muted-foreground">
+                        Si el módulo de destino (o el de origen) está apagado o
+                        limitado en algún ambiente, no se puede mover: cambiaría
+                        lo que ven los usuarios.
+                    </p>
+                    <InputError :message="mapForm.errors.parent" />
+                </div>
+
+                <DialogFooter class="gap-2">
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        @click="organizing = null"
+                    >
+                        Cancelar
+                    </Button>
+                    <Button type="submit" :disabled="mapForm.processing">
+                        Guardar
+                    </Button>
+                </DialogFooter>
+            </form>
+        </DialogContent>
+    </Dialog>
+
+    <!-- Editor del mapa: grupo nuevo -->
+    <Dialog v-model:open="groupOpen">
+        <DialogContent v-if="application" class="sm:max-w-md">
+            <DialogHeader>
+                <DialogTitle>Nuevo grupo · {{ application.name }}</DialogTitle>
+                <DialogDescription>
+                    Un módulo que no está en el código, para juntar cosas (por
+                    ejemplo Ventas). Se crea encendido en todos los ambientes;
+                    después, con "Acomodar", pon dentro lo que quieras.
+                </DialogDescription>
+            </DialogHeader>
+
+            <form class="grid gap-4" @submit.prevent="saveGroup">
+                <div class="grid gap-2">
+                    <Label for="group-name">Nombre</Label>
+                    <Input
+                        id="group-name"
+                        v-model="groupForm.name"
+                        maxlength="100"
+                        placeholder="Ventas"
+                    />
+                    <InputError :message="groupForm.errors.name" />
+                </div>
+                <div class="grid gap-2">
+                    <Label for="group-parent">Dentro de</Label>
+                    <select
+                        id="group-parent"
+                        v-model="groupForm.parent"
+                        :class="selectClass"
+                    >
+                        <option value="">
+                            Arriba del todo (ningún módulo)
+                        </option>
+                        <option
+                            v-for="place in groupPlaces"
+                            :key="place.key"
+                            :value="place.key"
+                        >
+                            {{ place.label }}
+                        </option>
+                    </select>
+                    <InputError :message="groupForm.errors.parent" />
+                </div>
+
+                <DialogFooter class="gap-2">
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        @click="groupOpen = false"
+                    >
+                        Cancelar
+                    </Button>
+                    <Button
+                        type="submit"
+                        :disabled="
+                            groupForm.processing || !groupForm.name.trim()
+                        "
+                    >
+                        Crear grupo
                     </Button>
                 </DialogFooter>
             </form>

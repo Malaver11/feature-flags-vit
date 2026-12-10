@@ -27,6 +27,12 @@ use Illuminate\Support\Carbon;
  * @property Carbon|null $expires_on
  * @property Carbon|null $deleted_at
  * @property int|null $deleted_by
+ * @property int|null $name_edited_by
+ * @property Carbon|null $name_edited_at
+ * @property int|null $parent_edited_by
+ * @property Carbon|null $parent_edited_at
+ * @property bool $created_in_portal
+ * @property int|null $created_by
  */
 class Feature extends Model
 {
@@ -49,6 +55,9 @@ class Feature extends Model
             'last_used_at' => 'datetime',
             'archived_at' => 'datetime',
             'expires_on' => 'date',
+            'name_edited_at' => 'datetime',
+            'parent_edited_at' => 'datetime',
+            'created_in_portal' => 'boolean',
         ];
     }
 
@@ -135,7 +144,8 @@ class Feature extends Model
 
         $neverUsedCounts = $limit->gt(self::USAGE_TRACKED_SINCE);
 
-        $query->where(fn (Builder $q) => $q
+        // Los grupos creados en el portal no están en el código: nunca se "usan".
+        $query->where('created_in_portal', false)->where(fn (Builder $q) => $q
             ->where('last_used_at', '<', $limit)
             ->when($neverUsedCounts, fn (Builder $q) => $q->orWhere(fn (Builder $q) => $q
                 ->whereNull('last_used_at')
@@ -150,6 +160,29 @@ class Feature extends Model
     public function descriptionEditor(): BelongsTo
     {
         return $this->belongsTo(User::class, 'description_edited_by');
+    }
+
+    /** @return BelongsTo<User, $this> */
+    public function nameEditor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'name_edited_by');
+    }
+
+    /** @return BelongsTo<User, $this> */
+    public function parentEditor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'parent_edited_by');
+    }
+
+    /**
+     * Lo que informa el sistema conectado de este flag (nombre, módulo padre...), o
+     * null si no lo declara (grupos creados en el portal).
+     *
+     * @return array{key: string, name: string, description: string|null, default: bool, parent?: string|null}|null
+     */
+    public function declared(): ?array
+    {
+        return collect($this->application->manifest['flags'] ?? [])->firstWhere('key', $this->key);
     }
 
     /** @return BelongsTo<Application, $this> */

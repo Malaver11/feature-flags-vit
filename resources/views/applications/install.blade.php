@@ -3,10 +3,27 @@
 Este zip trae todo lo necesario. Funciona con Laravel 11, 12 o 13 (PHP 8.2+) y no hay que cambiar el
 código del sistema.
 
+## Forma rápida: el instalador
+
+Descomprime el zip, entra en la carpeta del sistema (la que tiene `artisan` y `composer.json`) y ejecuta:
+
+```
+php /ruta/donde/descomprimiste/el/zip/instalar.php
+```
+
+En Windows igual, con la ruta de Windows: `php C:\Users\yo\Descargas\conexion\instalar.php`.
+
+El instalador comprueba que el sistema es compatible, copia el paquete, añade la configuración al `.env`
+sin borrar nada (deja una copia en `.env.antes-de-flags`), lo instala con Composer y muestra la conexión y
+los módulos detectados. Si algo falla, se para y dice qué hacer. Se puede volver a ejecutar sin problema
+(por ejemplo, con un zip nuevo).
+
+Si prefieres hacerlo a mano, son los pasos 1 a 3.
+
 ## 1. Copiar el paquete
 
-La carpeta `flags-client` de este zip tiene que quedar en `packages/flags-client` **dentro** del
-proyecto (no en su raíz). Desde la raíz del proyecto:
+Copia la carpeta `flags-client` de este zip dentro del proyecto. Lo normal es `packages/flags-client`;
+puede ir en otra carpeta, pero entonces cambia la ruta en el paso 2. Desde la raíz del proyecto:
 
 ```
 mkdir -p packages
@@ -39,7 +56,7 @@ carpeta no está en `packages/flags-client`: revisar el paso 1.
 
 ## 3. Configurar
 
-Añadir al `.env` del proyecto el contenido de `flags.env`:
+Añadir al final del `.env` del proyecto (sin borrar lo que ya tiene) el contenido de `flags.env`:
 
 ```
 {!! $env !!}```

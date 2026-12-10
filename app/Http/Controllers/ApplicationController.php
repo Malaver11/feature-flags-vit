@@ -148,7 +148,7 @@ class ApplicationController extends Controller
     /**
      * POST /applications/{application}/package
      * Zip con todo lo necesario para conectar el sistema, con la URL y el token ya puestos:
-     * - type=laravel: el paquete cliente, INSTALAR.md y flags.env.
+     * - type=laravel: el paquete cliente, instalar.php, INSTALAR.md y flags.env.
      * - type=php (PHP sin framework): un solo flags.php, que se carga con una línea, e INSTALAR.md.
      *
      * El token lo envía el navegador (lo acaba de mostrar el diálogo): el portal no lo
@@ -242,7 +242,7 @@ class ApplicationController extends Controller
         $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($source, RecursiveDirectoryIterator::SKIP_DOTS));
         foreach ($iterator as $file) {
             $relative = str_replace('\\', '/', substr($file->getPathname(), strlen($source) + 1));
-            if (! preg_match('#^(vendor|node_modules|\.git|standalone|tests)(/|$)|^composer\.lock$#', $relative)) {
+            if (! preg_match('#^(vendor|node_modules|\.git|standalone|installer|tests)(/|$)|^composer\.lock$#', $relative)) {
                 $files['flags-client/'.$relative] = (string) file_get_contents($file->getPathname());
             }
         }
@@ -252,6 +252,11 @@ class ApplicationController extends Controller
             ."FLAGS_MODULES_BY={$by}\n"
             .self::environmentHint($environment);
         $files['flags.env'] = $env;
+
+        // Instalador: hace los pasos de INSTALAR.md solo (php instalar.php desde el sistema).
+        $installer = @file_get_contents($source.'/installer/instalar.php');
+        abort_if($installer === false, 500, 'No se encuentra installer/instalar.php en la carpeta flags-client del portal.');
+        $files['instalar.php'] = $installer;
         $files['INSTALAR.md'] = view('applications.install', [
             'application' => $application,
             'environment' => $environment,

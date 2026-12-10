@@ -323,6 +323,10 @@ class ApplicationTest extends TestCase
         $this->assertStringContainsString('Conectar "Almacén"', $zip->getFromName('INSTALAR.md'));
         $this->assertStringContainsString("FLAGS_TOKEN={$token}", $zip->getFromName('INSTALAR.md'));
         $this->assertFalse($zip->locateName('flags-client/standalone/flags.php'));
+        // El instalador va en la raíz del zip, no dentro del paquete.
+        $this->assertStringContainsString('Instalador del portal de feature flags', $zip->getFromName('instalar.php'));
+        $this->assertFalse($zip->locateName('flags-client/installer/instalar.php'));
+        $this->assertStringContainsString('instalar.php', $zip->getFromName('INSTALAR.md'));
         $zip->close();
     }
 

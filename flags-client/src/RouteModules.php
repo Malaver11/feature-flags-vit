@@ -144,6 +144,9 @@ class RouteModules
     /** Menú leído de las vistas (ver menu()). */
     private ?array $menu = null;
 
+    /** Opciones del menú por URI (ver menuPlaces()). */
+    private ?array $menuPlaces = null;
+
     public function __construct(private readonly Router $router, array $config)
     {
         // Valores que falten si el sistema publicó su config/flags.php con un "modules" parcial.
@@ -539,6 +542,13 @@ class RouteModules
             return $menu;
         }
 
+        // Lo que no está en el menú pero cuelga de una opción (/ventas/imprimir/{id}) o se
+        // llama igual que una (/ajax/clientes), va con ella.
+        $near = $this->nearMenuLevels($route);
+        if ($near !== null) {
+            return $near;
+        }
+
         // Por controller solo cuentan las rutas con un controller del sistema: el resto
         // (Route::view, closures, paquetes) no es un módulo y no se apaga.
         if ($this->mode() !== 'url') {
@@ -602,6 +612,130 @@ class RouteModules
     }
 
     /**
+     * Niveles de una ruta que no está en el menú, pero va con una de sus opciones:
+     *   - debajo de ella: finance/transactions/print/{id}  ->  Finance › Transactions
+     *   - con el mismo nombre: ajax/customers  ->  Sales › Customers (si solo una se llama así)
+     * null si no hay ninguna o hay varias igual de parecidas.
+     *
+     * @return list<array{key: string, label: string, source: string}>|null
+     */
+    private function nearMenuLevels(Route $route): ?array
+    {
+        $places = $this->menuPlaces();
+        if ($places === []) {
+            return null;
+        }
+
+        $uri = strtolower(trim((string) preg_replace('#\{[^}]*\}#', '', $route->uri()), '/'));
+        $uri = (string) preg_replace('#/+#', '/', rtrim($uri, '/'));
+        if ($uri === '') {
+            return null;
+        }
+
+        // 1. Debajo de una opción: la más larga que la contenga.
+        $best = null;
+        foreach (array_keys($places) as $placeUri) {
+            if (str_starts_with($uri.'/', $placeUri.'/') && $uri !== $placeUri
+                && ($best === null || strlen($placeUri) > strlen($best))) {
+                $best = $placeUri;
+            }
+        }
+        if ($best !== null) {
+            return $this->placeLevels($places[$best], "debajo de /{$best}: /{$route->uri()}");
+        }
+
+        // 2. Con el mismo nombre, sin lo que solo agrupa (ajax, api, admin...).
+        $parts = array_values(array_filter(explode('/', $uri), fn (string $part) => ! in_array(
+            $part, ['ajax', ...array_map('strtolower', (array) $this->config['group_prefixes'])], true,
+        ) && ! preg_match('/^v\d+(\.\d+)*$/', $part)));
+        // ajax/clientes/store -> "clientes": la acción del final no es parte del nombre.
+        while (count($parts) > 1 && in_array(end($parts), [...self::ACTIONS, 'search', 'buscar', 'store', 'update', 'destroy'], true)) {
+            array_pop($parts);
+        }
+        if ($parts === []) {
+            return null;
+        }
+        $wanted = $this->normalize(implode(' ', $parts));
+
+        foreach ([true, false] as $whole) {
+            $found = [];
+            foreach ($places as $placeUri => $labels) {
+                $names = $whole
+                    ? [$this->normalize(implode(' ', $labels)), $this->normalize(str_replace('/', ' ', $placeUri))]
+                    : [$this->normalize((string) end($labels)), $this->normalize((string) Str::afterLast($placeUri, '/'))];
+                if (in_array($wanted, $names, true)) {
+                    $found[implode('|', $labels)] = $labels;
+                }
+            }
+            if (count($found) === 1) {
+                return $this->placeLevels(reset($found), "mismo nombre: /{$route->uri()}");
+            }
+            if (count($found) > 1) {
+                return null; // varias opciones se llaman así: no se adivina
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Opciones del menú por su URI (sin parámetros): 'finance/transactions' => ['Finance', 'Transactions'].
+     *
+     * @return array<string, list<string>>
+     */
+    private function menuPlaces(): array
+    {
+        if ($this->menuPlaces !== null) {
+            return $this->menuPlaces;
+        }
+
+        $menu = $this->menu();
+        $places = [];
+        if ($menu['controllers'] !== [] || $menu['uris'] !== []) {
+            foreach ($this->router->getRoutes()->getRoutes() as $route) {
+                if (! in_array('GET', $route->methods(), true)) {
+                    continue;
+                }
+                try {
+                    $class = $route->getControllerClass();
+                } catch (Throwable) {
+                    $class = null;
+                }
+                $labels = is_string($class) && isset($menu['controllers'][$class])
+                    ? ($route->getActionMethod() === 'index' ? $menu['controllers'][$class] : null)
+                    : ($menu['uris'][$route->uri()] ?? null);
+                $uri = strtolower(trim((string) preg_replace('#\{[^}]*\}#', '', $route->uri()), '/'));
+                $uri = (string) preg_replace('#/+#', '/', rtrim($uri, '/'));
+                if ($labels !== null && $uri !== '') {
+                    $places[$uri] ??= $labels;
+                }
+            }
+        }
+
+        return $this->menuPlaces = $places;
+    }
+
+    /**
+     * @param  list<string>  $labels
+     * @return list<array{key: string, label: string, source: string}>
+     */
+    private function placeLevels(array $labels, string $why): array
+    {
+        $result = [];
+        $path = [];
+        foreach ($labels as $i => $label) {
+            $path[] = Str::slug($label);
+            $result[] = [
+                'key' => $this->keyFor(implode('-', $path)),
+                'label' => $label,
+                'source' => $i === count($labels) - 1 ? "menú «{$label}» ({$why})" : "menú «{$label}»",
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
      * El menú del sistema, leído de sus vistas Blade (se guarda 5 minutos):
      *   'controllers' => [clase => ['Ventas', 'Facturas']]   la primera opción que lleva a él
      *   'functions'   => ['Clase@metodo' => 'Movimientos por producto']   otras opciones al mismo controller
@@ -631,6 +765,8 @@ class RouteModules
             $menu = $read(); // sin caché configurada
         }
 
+        $this->menuPlaces = null;
+
         return $this->menu = is_array($menu) ? $menu + $empty : $empty;
     }
 
@@ -638,6 +774,7 @@ class RouteModules
     private function readMenu(): array
     {
         $menu = ['controllers' => [], 'functions' => [], 'uris' => []];
+        $via = []; // clase => función a la que lleva la opción que la nombra
 
         foreach ($this->menuFiles() as $file => $wholeFile) {
             foreach (MenuParser::parse((string) @file_get_contents($file), $wholeFile) as $link) {
@@ -655,10 +792,20 @@ class RouteModules
                     continue;
                 }
                 $class = (string) $route->getControllerClass();
+                $method = $route->getActionMethod();
                 if (! isset($menu['controllers'][$class])) {
                     $menu['controllers'][$class] = $link['labels'];
+                    $via[$class] = $method;
                 } elseif ($menu['controllers'][$class] !== $link['labels']) {
-                    $menu['functions'][$class.'@'.$route->getActionMethod()] ??= (string) end($link['labels']);
+                    if ($method === 'index' && $via[$class] !== 'index') {
+                        // La opción que lleva al listado nombra el controller; la que vino
+                        // antes (Ventas › POS, que lleva a create) pasa a nombrar su función.
+                        $menu['functions'][$class.'@'.$via[$class]] ??= (string) end($menu['controllers'][$class]);
+                        $menu['controllers'][$class] = $link['labels'];
+                        $via[$class] = 'index';
+                    } else {
+                        $menu['functions'][$class.'@'.$method] ??= (string) end($link['labels']);
+                    }
                 }
             }
         }

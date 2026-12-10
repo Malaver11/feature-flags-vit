@@ -30,6 +30,15 @@ class FeaturePolicy
     }
 
     /**
+     * Editor del mapa (renombrar, mover, crear grupos): Admin y Developer. Solo ordena
+     * lo que se ve en el portal; lo que reciben los sistemas no cambia (FlagMap lo comprueba).
+     */
+    public function organize(User $user, ?Feature $feature = null): bool
+    {
+        return in_array($user->role, [Role::Admin, Role::Developer], true);
+    }
+
+    /**
      * Eliminar: solo el Admin y solo si ya está archivado. Los sistemas dejan de
      * recibirlo y usan su valor por defecto.
      */

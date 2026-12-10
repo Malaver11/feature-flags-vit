@@ -234,11 +234,17 @@ class Application extends Model
             if ($feature->trashed()) {
                 continue;
             }
-            $feature->fill(['name' => $flag['name']]);
+            // Lo que una persona acomodó en el portal (editor del mapa) manda sobre lo
+            // que detecta el sistema: nombre y módulo padre se dejan como están.
+            if ($feature->name_edited_at === null) {
+                $feature->fill(['name' => $flag['name']]);
+            }
 
             // Un flag no puede estar dentro de sí mismo.
-            $parent = $flag['parent'] ?? null;
-            $feature->parent_key = $parent !== $flag['key'] ? $parent : null;
+            if ($feature->parent_edited_at === null) {
+                $parent = $flag['parent'] ?? null;
+                $feature->parent_key = $parent !== $flag['key'] ? $parent : null;
+            }
 
             // La descripción escrita en el portal manda sobre la del sistema.
             if ($feature->description_edited_at === null) {

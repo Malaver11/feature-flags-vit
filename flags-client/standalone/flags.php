@@ -335,7 +335,7 @@ namespace FlagsPortal {
          * Cortes programados que hay que anunciar ya a este usuario: el aviso empezó,
          * el corte aún no, y el flag le llega.
          *
-         * @return list<array{key: string, name: string, off_from: int, back_at: int|null}>  horas en timestamp
+         * @return list<array{key: string, name: string, off_from: int, back_at: int|null}> horas en timestamp
          */
         public static function upcoming(): array
         {
@@ -1590,7 +1590,7 @@ HTML;
                 }
             }
             $order = self::directions();
-            list($keep, $reason) = self::order(self::normalize($levels[0]['label']), self::normalize($levels[1]['label']));
+            [$keep, $reason] = self::order(self::normalize($levels[0]['label']), self::normalize($levels[1]['label']));
             if ($keep) {
                 return $levels;
             }
@@ -1837,7 +1837,7 @@ HTML;
          * Archivos donde buscar el menú: primero los que lo parecen (menu.php, sidebar.php,
          * header.php, plantillas...), que si se llaman menu/sidebar/nav se leen enteros.
          *
-         * @return array<string, bool>  archivo => ¿el archivo entero es un menú?
+         * @return array<string, bool> archivo => ¿el archivo entero es un menú?
          */
         private static function menuFiles(): array
         {
@@ -2859,6 +2859,7 @@ HTML;
             };
 
             $source = preg_replace('/\{\{--.*?--\}\}/s', '', $source) ?? $source;
+            $source = self::bladeComponents($source);
 
             // PHP: el HTML de sus cadenas, o una marca.
             $source = preg_replace_callback('/<\?(?:php\b|=)?(.*?)(?:\?>|\z)/s', function (array $m) use ($mark) {
@@ -2879,6 +2880,65 @@ HTML;
 
             // Directivas de Blade, con sus paréntesis: @if(...), @class([...]), @endif...
             return preg_replace('/(?<![\w@.])@[a-zA-Z]+(\s*\((?:[^()]++|(?1))*\))?/', '', $source) ?? $source;
+        }
+
+        /**
+         * Componentes de Blade convertidos en el HTML que entienden las demás reglas:
+         *   <x-nav-link :href="route('x')">Ventas</x-nav-link>   ->  <a href="{{ route('x') }}">Ventas</a>
+         *   <x-slot name="trigger">Ventas</x-slot>               ->  <span>Ventas</span>   (título del desplegable)
+         *   <x-slot name="content">...enlaces...</x-slot>        ->  <div class="dropdown-menu">...</div>
+         * También la forma corta <x-slot:trigger>.
+         */
+        private static function bladeComponents(string $source): string
+        {
+            if (stripos($source, '<x-') === false) {
+                return $source;
+            }
+
+            // Atributos con comillas: dentro puede haber "->" (request()->routeIs(...)).
+            $attributes = '((?:\s+[^\s=>\/]+(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?)*)';
+
+            // :href="route('x')" -> href="{{ route('x') }}"
+            $source = preg_replace_callback('/<x-[\w.:-]+'.$attributes.'\s*\/?>/s', fn (array $m) => preg_replace(
+                '/(\s):href\s*=\s*("([^"]*)"|\'([^\']*)\')/',
+                '$1href="{{ $3$4 }}"',
+                $m[0],
+            ) ?? $m[0], $source) ?? $source;
+
+            // Componentes con href: son enlaces.
+            $links = [];
+            $source = preg_replace_callback('/<x-([\w.:-]+)'.$attributes.'\s*>/s', function (array $m) use (&$links) {
+                if (str_starts_with($m[1], 'slot') || ! preg_match('/\shref\s*=/', $m[2])) {
+                    return $m[0];
+                }
+                $links[$m[1]] = true;
+
+                return '<a'.$m[2].'>';
+            }, $source) ?? $source;
+            foreach (array_keys($links) as $name) {
+                $source = (string) preg_replace('/<\/x-'.preg_quote($name, '/').'\s*>/', '</a>', $source);
+            }
+
+            // Ranuras: la de los enlaces es el submenú; las demás (trigger, icon...), texto.
+            $stack = [];
+
+            return preg_replace_callback('/<x-slot(?::([\w-]+))?'.$attributes.'\s*>|<\/x-slot(?::[\w-]+)?\s*>/', function (array $m) use (&$stack) {
+                if (str_starts_with($m[0], '</')) {
+                    return '</'.(array_pop($stack) ?? 'span').'>';
+                }
+                $name = $m[1] ?? '';
+                if ($name === '' && preg_match('/\bname\s*=\s*["\']?([\w-]+)/', $m[2] ?? '', $found)) {
+                    $name = $found[1];
+                }
+                if (preg_match('/content|menu|items|links|list|body/i', $name)) {
+                    $stack[] = 'div';
+
+                    return '<div class="dropdown-menu">';
+                }
+                $stack[] = 'span';
+
+                return '<span>';
+            }, $source) ?? $source;
         }
 
         /**
@@ -3004,7 +3064,29 @@ HTML;
             $tag = strtolower($element->tagName);
 
             return in_array($tag, ['ul', 'ol', 'menu'], true)
-                || (in_array($tag, ['div', 'section', 'nav'], true) && preg_match(self::CONTAINER_HINT, $element->getAttribute('class')));
+                || (in_array($tag, ['div', 'section', 'nav'], true) && preg_match(self::CONTAINER_HINT, $element->getAttribute('class')))
+                || ($tag === 'div' && self::isAlpineSubmenu($element));
+        }
+
+        /**
+         * Submenú plegable de Alpine: <button>Ventas</button><div x-show="abierto" x-collapse>...
+         * (x-collapse, o x-show justo después del botón que lo abre).
+         */
+        private static function isAlpineSubmenu(\DOMElement $element): bool
+        {
+            if ($element->hasAttribute('x-collapse')) {
+                return true;
+            }
+            if (! $element->hasAttribute('x-show')) {
+                return false;
+            }
+            for ($node = $element->previousSibling; $node !== null; $node = $node->previousSibling) {
+                if ($node instanceof \DOMElement) {
+                    return strtolower($node->tagName) === 'button';
+                }
+            }
+
+            return false;
         }
 
         private static function isBrand(\DOMElement $a): bool

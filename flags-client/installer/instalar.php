@@ -1,0 +1,248 @@
+<?php
+
+/**
+ * Instalador del cliente del portal de feature flags para sistemas Laravel.
+ *
+ * Viene en el zip de conexión junto a flags-client/ y flags.env. Se ejecuta desde la raíz
+ * del sistema (la carpeta que tiene artisan y composer.json):
+ *
+ *     php /ruta/del/zip/instalar.php
+ *
+ * o indicando dónde está el sistema:
+ *
+ *     php /ruta/del/zip/instalar.php /ruta/del/sistema
+ *
+ * Qué hace, en orden (si algo falla, se para y dice qué hacer):
+ *   1. Comprueba que es un proyecto Laravel 11, 12 o 13 con PHP 8.2 o más.
+ *   2. Copia el paquete a packages/flags-client (si ya estaba, lo reemplaza).
+ *   3. Añade las líneas de flags.env al .env sin borrar nada (guarda una copia del .env).
+ *   4. Lo instala con Composer.
+ *   5. Limpia la caché de configuración y muestra la conexión y los módulos detectados.
+ *
+ * Sin sintaxis moderna a propósito: en un PHP viejo tiene que poder decir que es viejo.
+ */
+$zip = __DIR__;
+$target = isset($argv[1]) ? $argv[1] : getcwd();
+$target = rtrim((string) realpath($target), DIRECTORY_SEPARATOR);
+
+function linea($texto = '')
+{
+    echo $texto.PHP_EOL;
+}
+
+function paso($numero, $texto)
+{
+    linea();
+    linea("[{$numero}/5] {$texto}");
+}
+
+function fallo($texto)
+{
+    linea();
+    linea('ERROR: '.$texto);
+    linea('Cuando lo corrijas, vuelve a ejecutar el instalador: se puede repetir sin problema.');
+    exit(1);
+}
+
+/** Como ejecutar(), pero además devuelve lo que escribió (para explicar un fallo). */
+function ejecutarYLeer($comando, $carpeta, &$texto)
+{
+    $antes = getcwd();
+    chdir($carpeta);
+    $lineas = [];
+    exec($comando.' 2>&1', $lineas, $codigo);
+    chdir($antes);
+    $texto = implode(PHP_EOL, $lineas);
+    linea($texto);
+
+    return $codigo;
+}
+
+function ejecutar($comando, $carpeta)
+{
+    $antes = getcwd();
+    chdir($carpeta);
+    passthru($comando, $codigo);
+    chdir($antes);
+
+    return $codigo;
+}
+
+function copiar($origen, $destino)
+{
+    if (is_dir($destino)) {
+        borrar($destino);
+    }
+    mkdir($destino, 0775, true);
+    $archivos = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($origen, RecursiveDirectoryIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::SELF_FIRST
+    );
+    foreach ($archivos as $archivo) {
+        $ruta = $destino.DIRECTORY_SEPARATOR.substr($archivo->getPathname(), strlen($origen) + 1);
+        if ($archivo->isDir()) {
+            if (! is_dir($ruta)) {
+                mkdir($ruta, 0775, true);
+            }
+        } elseif (! copy($archivo->getPathname(), $ruta)) {
+            fallo("No se pudo copiar {$archivo->getPathname()}: revisa los permisos de la carpeta del sistema.");
+        }
+    }
+}
+
+function borrar($carpeta)
+{
+    $archivos = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($carpeta, RecursiveDirectoryIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ($archivos as $archivo) {
+        $archivo->isDir() ? rmdir($archivo->getPathname()) : unlink($archivo->getPathname());
+    }
+    rmdir($carpeta);
+}
+
+/** Composer: el del sistema (composer.phar en la raíz) o el instalado en la máquina. */
+function composer($carpeta)
+{
+    if (is_file($carpeta.DIRECTORY_SEPARATOR.'composer.phar')) {
+        return escapeshellarg(PHP_BINARY).' composer.phar';
+    }
+    $salida = [];
+    exec('composer --version 2>&1', $salida, $codigo);
+
+    return $codigo === 0 ? 'composer' : null;
+}
+
+linea('Instalador del portal de feature flags');
+linea('Sistema: '.($target !== '' ? $target : '(no existe la carpeta indicada)'));
+
+// ---------------------------------------------------------------- 1. Comprobaciones
+paso(1, 'Comprobando el sistema');
+
+if (PHP_VERSION_ID < 80200) {
+    fallo('PHP '.PHP_VERSION.' es muy antiguo: el paquete necesita PHP 8.2 o más.');
+}
+if (! is_dir($zip.DIRECTORY_SEPARATOR.'flags-client') || ! is_file($zip.DIRECTORY_SEPARATOR.'flags.env')) {
+    fallo('Falta flags-client/ o flags.env junto a instalar.php. Descomprime el zip completo y ejecuta el instalador desde ahí.');
+}
+if ($target === '' || ! is_file($target.DIRECTORY_SEPARATOR.'artisan') || ! is_file($target.DIRECTORY_SEPARATOR.'composer.json')) {
+    fallo('Esta carpeta no es la raíz de un proyecto Laravel (no tiene artisan y composer.json). '
+        .'Entra en la carpeta del sistema y ejecuta: php '.$zip.DIRECTORY_SEPARATOR.'instalar.php');
+}
+if (realpath($zip) === $target) {
+    fallo('Estás ejecutándolo dentro de la carpeta del zip. Entra en la carpeta del sistema, o indícala: php instalar.php /ruta/del/sistema');
+}
+
+$version = null;
+$lock = json_decode((string) @file_get_contents($target.DIRECTORY_SEPARATOR.'composer.lock'), true);
+foreach (isset($lock['packages']) ? $lock['packages'] : [] as $paquete) {
+    if ($paquete['name'] === 'laravel/framework') {
+        $version = ltrim($paquete['version'], 'v');
+    }
+}
+if ($version === null) {
+    fallo('No se encuentra la versión de Laravel (falta composer.lock o no tiene laravel/framework). '
+        .'Ejecuta antes "composer install" en el sistema.');
+}
+$mayor = (int) $version;
+if ($mayor < 11) {
+    fallo("El sistema usa Laravel {$version} y el paquete funciona con Laravel 11, 12 o 13. "
+        .'Para versiones anteriores, avisa a quien mantiene el portal.');
+}
+linea("  Laravel {$version}, PHP ".PHP_VERSION.': compatible.');
+
+$composer = composer($target);
+if ($composer === null) {
+    fallo('No se encuentra Composer en esta máquina. Instálalo (https://getcomposer.org) '
+        .'o copia composer.phar en la raíz del sistema, y vuelve a ejecutar el instalador.');
+}
+linea('  Composer encontrado.');
+
+// ---------------------------------------------------------------- 2. Copiar el paquete
+paso(2, 'Copiando el paquete a packages/flags-client');
+
+$destino = $target.DIRECTORY_SEPARATOR.'packages'.DIRECTORY_SEPARATOR.'flags-client';
+$yaEstaba = is_dir($destino);
+copiar($zip.DIRECTORY_SEPARATOR.'flags-client', $destino);
+linea($yaEstaba ? '  Ya estaba: se reemplazó por el de este zip.' : '  Copiado.');
+
+// ---------------------------------------------------------------- 3. .env
+paso(3, 'Añadiendo la configuración al .env');
+
+$envPath = $target.DIRECTORY_SEPARATOR.'.env';
+if (! is_file($envPath)) {
+    fallo('El sistema no tiene archivo .env. Créalo (normalmente copiando .env.example) y vuelve a ejecutar el instalador.');
+}
+$env = (string) file_get_contents($envPath);
+$copia = $envPath.'.antes-de-flags';
+if (! is_file($copia)) {
+    copy($envPath, $copia);
+    linea('  Copia del .env original en .env.antes-de-flags');
+}
+
+$nuevas = [];
+foreach (preg_split('/\R/', (string) file_get_contents($zip.DIRECTORY_SEPARATOR.'flags.env')) as $fila) {
+    if (preg_match('/^\s*([A-Z0-9_]+)=(.*)$/', $fila, $m)) {
+        $nuevas[$m[1]] = $fila;
+    }
+}
+$anadidas = [];
+foreach ($nuevas as $clave => $fila) {
+    $patron = '/^'.preg_quote($clave, '/').'=.*$/m';
+    if (preg_match($patron, $env)) {
+        $env = preg_replace($patron, str_replace(['\\', '$'], ['\\\\', '\\$'], $fila), $env);
+        linea("  {$clave}: actualizada");
+    } else {
+        $anadidas[] = $fila;
+        linea("  {$clave}: añadida");
+    }
+}
+if ($anadidas) {
+    $env = rtrim($env).PHP_EOL.PHP_EOL.'# Portal de feature flags'.PHP_EOL.implode(PHP_EOL, $anadidas).PHP_EOL;
+}
+if (file_put_contents($envPath, $env) === false) {
+    fallo('No se pudo escribir el .env: revisa los permisos.');
+}
+
+// ---------------------------------------------------------------- 4. Composer
+paso(4, 'Instalando el paquete con Composer (puede tardar un poco)');
+
+if (ejecutar($composer.' config repositories.flags-client path packages/flags-client', $target) !== 0) {
+    fallo('Composer no pudo registrar la carpeta del paquete (mira el mensaje de arriba).');
+}
+$salida = '';
+if (ejecutarYLeer($composer.' require flags-portal/client:@dev --no-interaction', $target, $salida) !== 0) {
+    // Lo más común: a esta máquina le falta una extensión de PHP que pide OTRO paquete del
+    // sistema (bcmath, gd, intl...). Composer lo revisa todo al instalar y se para.
+    if (preg_match_all('/requires (?:PHP extension )?ext-([\w-]+)/i', $salida, $faltan)) {
+        $extensiones = array_values(array_unique($faltan[1]));
+        $lineas = implode(PHP_EOL, array_map(function ($e) {
+            return '      extension='.$e;
+        }, $extensiones));
+        fallo('A esta máquina le falta la extensión de PHP '.implode(', ', $extensiones).'. No la pide el paquete del portal, '
+            .'sino otro paquete que ya usa el sistema; Composer lo comprueba todo al instalar.'.PHP_EOL
+            .'  Actívala en el php.ini (el comando "php --ini" dice cuál es) quitando el ";" de:'.PHP_EOL
+            .$lineas.PHP_EOL
+            .'  Si el sistema funciona en el navegador, puede que el PHP de la terminal use otro php.ini que el del servidor web.');
+    }
+    fallo('Composer no pudo instalar el paquete (mira el mensaje de arriba). Lo más común: '
+        .'otra dependencia del sistema choca con la versión de Laravel, o falta una extensión de PHP.');
+}
+
+// ---------------------------------------------------------------- 5. Comprobar
+paso(5, 'Comprobando la conexión con el portal');
+
+$php = escapeshellarg(PHP_BINARY);
+ejecutar($php.' artisan config:clear', $target);
+$codigo = ejecutar($php.' artisan flags:status --modules', $target);
+
+linea();
+if ($codigo === 0) {
+    linea('Listo. Si arriba dice "pendiente de aprobación", falta que un Admin la apruebe en el portal');
+    linea('(menú Aplicaciones); hasta entonces el sistema funciona igual que antes.');
+} else {
+    linea('El paquete quedó instalado, pero la conexión con el portal falló (mira el mensaje de arriba).');
+    linea('Corrige FLAGS_URL o FLAGS_TOKEN en el .env y comprueba con: php artisan flags:status');
+}
+exit($codigo === 0 ? 0 : 1);

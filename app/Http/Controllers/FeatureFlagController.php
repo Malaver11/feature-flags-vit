@@ -63,6 +63,7 @@ class FeatureFlagController extends Controller
         // en lugar de una consulta por cada flag (el famoso problema N+1).
         $features = Feature::with([
             'states.environment', 'states.lockedBy:id,name', 'descriptionEditor:id,name',
+            'nameEditor:id,name', 'parentEditor:id,name',
             'states.scheduledChanges' => fn ($query) => $query
                 ->where('status', ScheduledChange::STATUS_PENDING)
                 ->orderBy('run_at')
@@ -86,6 +87,9 @@ class FeatureFlagController extends Controller
             ->groupBy('batch_id')
             ->pluck('cells', 'batch_id');
 
+        // Lo que informa el sistema de cada flag (nombre, módulo padre), por key.
+        $declared = collect($application?->manifest['flags'] ?? [])->keyBy('key');
+
         $unused = Feature::unused()->whereIn('id', $features->pluck('id'))->pluck('id');
 
         // Nombres de los usuarios concretos de las listas: "Beto (Vendedor)" en vez de "2".
@@ -102,6 +106,15 @@ class FeatureFlagController extends Controller
             'parent' => $feature->parent_key,
             // Quién la escribió en el portal (null = la informó el sistema).
             'description_edited_by' => $feature->descriptionEditor?->name,
+            // Editor del mapa: quién lo renombró o movió a mano (null = como lo detecta el
+            // sistema), lo que informa el sistema (para "volver a lo detectado") y si es
+            // un grupo creado en el portal.
+            'name_edited_by' => $feature->name_edited_at ? ($feature->nameEditor->name ?? 'alguien') : null,
+            'parent_edited_by' => $feature->parent_edited_at ? ($feature->parentEditor->name ?? 'alguien') : null,
+            'system_name' => $declared[$feature->key]['name'] ?? null,
+            'system_parent' => $declared[$feature->key]['parent'] ?? null,
+            'group' => $feature->created_in_portal,
+            'can_organize' => $user->can('organize', $feature),
             'can_edit_description' => $user->can('updateDescription', $feature),
             // Caducidad, archivar (Admin y Developer).
             'can_manage' => $user->can('manage', $feature),
@@ -162,6 +175,7 @@ class FeatureFlagController extends Controller
             ],
             // Roles de la aplicación a los que se puede limitar un flag.
             'clientRoles' => $application ? $this->clientRoleOptions($application) : [],
+            'canOrganize' => $user->can('organize', Feature::class),
             // Qué ambientes lee de verdad algún sistema de la aplicación (ver readers()).
             'readers' => $application ? $this->readers($application) : [],
         ]);

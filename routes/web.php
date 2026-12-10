@@ -8,6 +8,7 @@ use App\Http\Controllers\ChangeRequestController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\ErrorReportController;
 use App\Http\Controllers\FeatureFlagController;
+use App\Http\Controllers\FlagMapController;
 use App\Http\Controllers\PromotionController;
 use App\Http\Controllers\ScheduledChangeController;
 use App\Http\Controllers\UserController;
@@ -39,6 +40,13 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('flags.restore');
     Route::delete('flags/{application:key}/{feature:key}', [FeatureFlagController::class, 'destroy'])
         ->name('flags.destroy');
+
+    // Editor del mapa: renombrar y mover a otro módulo (antes que "update", por lo mismo),
+    // y crear grupos que no están en el código.
+    Route::patch('flags/{application:key}/{feature:key}/map', [FlagMapController::class, 'update'])
+        ->name('flags.map');
+    Route::post('flags/{application:key}/groups', [FlagMapController::class, 'storeGroup'])
+        ->name('flags.groups');
 
     Route::patch('flags/{application:key}/{feature:key}/{environment:key}', [FeatureFlagController::class, 'update'])
         ->name('flags.update');
