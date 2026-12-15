@@ -44,6 +44,11 @@ class FlagsClient
 {
     private ?Closure $roleResolver = null;
 
+    /** Rol ya leído en esta petición, por usuario (status() lo pide en cada flag). */
+    private array $roleCache = [];
+
+    private ?RoleSchema $schema = null;
+
     /** Roles del sistema ya buscados en este proceso (ver knownRoles()). */
     private ?array $knownRoles = null;
 
@@ -195,6 +200,7 @@ class FlagsClient
     {
         $this->roleResolver = $resolver;
         $this->results = [];
+        $this->roleCache = [];
     }
 
     /**
@@ -445,6 +451,16 @@ class FlagsClient
             return null;
         }
 
+        $key = spl_object_id($user).'|'.$user->getAuthIdentifier();
+        if (! array_key_exists($key, $this->roleCache)) {
+            $this->roleCache[$key] = $this->roleOf($user);
+        }
+
+        return $this->roleCache[$key];
+    }
+
+    private function roleOf(Authenticatable $user): ?string
+    {
         if ($this->roleResolver !== null) {
             return $this->roleValue(($this->roleResolver)($user));
         }
@@ -459,11 +475,23 @@ class FlagsClient
         }
 
         $attribute = $this->roleAttribute($user);
+        if (! $user instanceof Model) {
+            return $attribute === null ? null : $this->roleValue($user->{$attribute});
+        }
+        // Nada con nombre de rol: la estructura de la base (una columna que apunta a una
+        // tabla de roles, una tabla que une usuarios con roles o una columna sí/no).
         if ($attribute === null) {
-            return null;
+            return $this->schema()->roleOf($user, $this->schema()->source($user));
+        }
+        // "tabla.columna" (tabla intermedia) en FLAGS_ROLE_ATTRIBUTE.
+        if (str_contains($attribute, '.')) {
+            return $this->schema()->roleOf($user, $this->schema()->sourceFor($user, $attribute));
+        }
+        if (RoleSchema::isAdminFlag($attribute, $user->getAttributes()[$attribute] ?? $user->getAttribute($attribute))) {
+            return RoleSchema::booleanRole($attribute, $user->getAttribute($attribute));
         }
 
-        return $user instanceof Model && $this->storesId($user, $attribute)
+        return $this->storesId($user, $attribute)
             ? $this->roleFromId($user, $attribute, $user->getAttribute($attribute))
             : $this->roleValue($user->{$attribute});
     }
@@ -479,7 +507,8 @@ class FlagsClient
         }
         $raw = $user->getAttributes()[$attribute] ?? null;
 
-        return ! $user->isRelation($attribute) && is_numeric($raw) && $this->roleNames($attribute) !== [];
+        return ! $user->isRelation($attribute) && is_numeric($raw)
+            && ($this->roleNames($attribute) !== [] || $this->schema()->sourceFor($user, $attribute) !== null);
     }
 
     /** role_id, id_rol, idperfil... (el rol guardado como número de otra tabla). */
@@ -512,7 +541,9 @@ class FlagsClient
             }
         }
 
-        return $this->roleNames($attribute)[(string) $id] ?? $this->roleValue($id);
+        return $this->roleNames($attribute)[(string) $id]
+            ?? $this->schema()->roleOf($user, $this->schema()->sourceFor($user, $attribute))
+            ?? $this->roleValue($id);
     }
 
     /**
@@ -568,10 +599,16 @@ class FlagsClient
             return 'Bouncer';
         }
         $attribute = $this->roleAttribute($user) ?? $this->roleAttributeFromCasts($user);
-        if ($attribute === null) {
-            return 'no se encontró: ejecutar php artisan flags:roles (o poner FLAGS_ROLE_ATTRIBUTE=<columna o relación del usuario> en el .env)';
-        }
         $roles = $this->findRoles();
+        $list = $roles ? ' ('.implode(', ', array_slice($roles, 0, 6)).(count($roles) > 6 ? '...' : '').')' : '';
+        $source = $this->schemaSourceInUse($user);
+        if ($source !== null) {
+            return $this->schema()->describe($source).$list;
+        }
+        if ($attribute === null) {
+            return 'no se encontró'.($roles ? ' quién tiene cada rol; en el código salen'.$list : '')
+                .': ejecutar php artisan flags:roles (o poner FLAGS_ROLE_ATTRIBUTE=<columna o relación del usuario> en el .env)';
+        }
 
         return ($user->isRelation($attribute) ? "relación {$attribute}()" : "columna {$attribute}")
             .($roles ? ' ('.implode(', ', array_slice($roles, 0, 6)).(count($roles) > 6 ? '...' : '').')' : '');
@@ -592,7 +629,30 @@ class FlagsClient
             return null;
         }
 
-        return $this->roleAttribute($user) ?? $this->roleAttributeFromCasts($user);
+        return $this->roleAttribute($user) ?? $this->roleAttributeFromCasts($user)
+            ?? $this->schema()->source($user)['attribute'] ?? null;
+    }
+
+    /**
+     * Sitio de la base de donde se lee el rol (RoleSchema), si el rol no está en una
+     * columna o relación normal del usuario.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function schemaSourceInUse(Model $user): ?array
+    {
+        if ($this->roleResolver !== null
+            || (! $this->config('role') && (method_exists($user, 'getRoleNames') || method_exists($user, 'getRoles')))) {
+            return null;
+        }
+        $attribute = $this->roleAttribute($user) ?? $this->roleAttributeFromCasts($user);
+
+        return $attribute === null ? $this->schema()->source($user) : $this->schema()->sourceFor($user, $attribute);
+    }
+
+    private function schema(): RoleSchema
+    {
+        return $this->schema ??= new RoleSchema;
     }
 
     /**
@@ -641,7 +701,7 @@ class FlagsClient
         } elseif ($role instanceof UnitEnum) {
             $role = $role->name;
         } elseif ($role instanceof Model) {
-            $role = collect(['name', 'slug', 'nombre', 'key', 'code', 'codigo'])
+            $role = collect(['name', 'slug', 'nombre', 'key', 'code', 'codigo', 'system_name', 'display_name', 'descripcion', 'description', 'titulo', 'title'])
                 ->map(fn (string $attribute) => $role->getAttribute($attribute))
                 ->first(fn ($value) => is_scalar($value) && $value !== '') ?? $role->getKey();
         } elseif (is_iterable($role)) {
@@ -664,14 +724,34 @@ class FlagsClient
     private function declaredRoles(): array
     {
         $roles = [];
+        $labels = $this->knownLabels();
         foreach ($this->knownRoles() as $value) {
-            $roles[$value] = ['value' => $value, 'label' => null];
+            $roles[$value] = ['value' => $value, 'label' => $labels[$value] ?? null];
         }
         foreach ((array) $this->config('roles', []) as $value => $label) {
             $roles[(string) $value] = ['value' => (string) $value, 'label' => $label];
         }
 
         return array_slice($roles, 0, 50, true);
+    }
+
+    /**
+     * Nombres para mostrar de los roles leídos de la base (roles.display_name...).
+     *
+     * @return array<string, string>
+     */
+    private function knownLabels(): array
+    {
+        $class = config('auth.providers.users.model');
+        if (! is_string($class) || ! is_subclass_of($class, Model::class)) {
+            return [];
+        }
+
+        try {
+            return array_filter($this->schema()->rolesOf($this->schemaSourceInUse(new $class)));
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     /**
@@ -709,6 +789,9 @@ class FlagsClient
             $values = is_string($roleClass) && class_exists($roleClass) ? $roleClass::query()->limit(50)->pluck('name')->all() : [];
         } elseif ($attribute = $this->roleAttribute($user) ?? $this->roleAttributeFromCasts($user)) {
             return $this->attributeRoles($user, $attribute);
+        } else {
+            // La estructura de la base o, si no dice nada, los roles que salen en el código.
+            $values = array_keys($this->schema()->rolesOf($this->schema()->source($user))) ?: $this->schema()->fromCode();
         }
 
         return array_values(array_unique(array_filter(array_map(fn ($value) => $this->roleValue($value), $values))));
@@ -735,12 +818,36 @@ class FlagsClient
         }
     }
 
+    /**
+     * Nombres para mostrar de los roles de un atributo, si la base los tiene
+     * (roles.display_name...): [valor => nombre].
+     *
+     * @return array<string, string>
+     */
+    public function roleLabels(string $attribute): array
+    {
+        $class = config('auth.providers.users.model');
+        if (! is_string($class) || ! is_subclass_of($class, Model::class)) {
+            return [];
+        }
+
+        try {
+            return array_filter($this->schema()->rolesOf($this->schema()->sourceFor(new $class, $attribute)));
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
     /** @return list<string> */
     private function attributeRoles(Model $user, string $attribute): array
     {
         $values = [];
         $cast = $user->getCasts()[$attribute] ?? null;
-        if (is_string($cast) && enum_exists($cast)) {
+        $source = str_contains($attribute, '.') || in_array(strtolower($attribute), RoleSchema::ADMIN_FLAGS, true)
+            ? $this->schema()->sourceFor($user, $attribute) : null;
+        if ($source !== null) {
+            $values = array_keys($this->schema()->rolesOf($source));
+        } elseif (is_string($cast) && enum_exists($cast)) {
             $values = $cast::cases();
         } elseif ($user->isRelation($attribute) && method_exists($user, $attribute)) {
             $values = $user->{$attribute}()->getRelated()->newQuery()->limit(50)->get()->all();
@@ -751,12 +858,14 @@ class FlagsClient
                 return [];
             }
             // Números de otra tabla (role_id, o "rol" con números): sus nombres.
-            $names = $this->roleNames($attribute);
+            $names = $this->roleNames($attribute) ?: $this->schema()->idNames($this->schema()->sourceFor($user, $attribute));
             if ($this->isForeignKey($attribute) || ($names && collect($values)->every(fn ($value) => is_numeric($value)))) {
                 $values = $names ? array_values($names) : $values;
             }
+            // Los que permite la columna (enum o CHECK), aunque nadie los tenga todavía.
+            $values = [...$values, ...$this->schema()->choices($user, $attribute)];
         } elseif ($this->isForeignKey($attribute)) {
-            $values = array_values($this->roleNames($attribute));
+            $values = array_values($this->roleNames($attribute)) ?: array_keys($this->schema()->rolesOf($this->schema()->sourceFor($user, $attribute)));
         }
 
         return array_values(array_unique(array_filter(array_map(fn ($value) => $this->roleValue($value), $values))));

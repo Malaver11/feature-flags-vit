@@ -3,6 +3,7 @@
 namespace FlagsPortal\Client\Console;
 
 use FlagsPortal\Client\FlagsClient;
+use FlagsPortal\Client\RoleSchema;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
@@ -16,13 +17,14 @@ use Throwable;
  *   php artisan flags:roles                        busca en la base de datos dónde puede estar el rol
  *                                                  de los usuarios, deja elegir y envía los roles al portal
  *   php artisan flags:roles --attribute=tipo_cta   usa esa columna (o relación) del usuario
+ *   php artisan flags:roles --attribute=usuario_grupo.grupo_id   o esa tabla que une usuarios con roles
  *   php artisan flags:roles Admin "Jefe de caja"   envía esos roles tal cual (valor=Nombre para ponerles nombre)
  */
 class FlagsRolesCommand extends Command
 {
     protected $signature = 'flags:roles
         {roles?* : Roles para enviar tal cual, sin buscar (valor o valor=Nombre)}
-        {--attribute= : Columna o relación del usuario con el rol}';
+        {--attribute= : Columna o relación del usuario con el rol, o tabla.columna de una tabla que une usuarios con roles}';
 
     protected $description = 'Busca los roles del sistema (o los recibe escritos) y los envía al portal de flags';
 
@@ -41,6 +43,10 @@ class FlagsRolesCommand extends Command
             return $this->send($flags, $this->parseTyped($typed));
         }
 
+        // Se busca de nuevo: lo guardado en la caché puede ser de antes de un cambio en la base.
+        RoleSchema::forget();
+        Cache::forget('flags-client:known-roles');
+
         $current = $flags->roleAttributeInUse();
         $this->line('Ahora el rol se lee de: '.$flags->roleSource());
 
@@ -49,28 +55,23 @@ class FlagsRolesCommand extends Command
         }
 
         $candidates = $this->candidates();
-        $pivots = $this->pivotTables();
+        $code = $candidates ? [] : (new RoleSchema)->fromCode();
 
-        if (! $candidates && ! $pivots) {
-            $this->warn('No se encontró en la base de datos ninguna columna de los usuarios que parezca un rol.');
-        }
-        foreach ($pivots as $pivot) {
-            $this->line('');
-            $this->line("La tabla {$pivot['table']} une usuarios ({$pivot['user']}) con roles ({$pivot['role']})"
-                .($pivot['names'] ? ': '.implode(', ', array_slice($pivot['names'], 0, 8)) : '').'.');
-            $this->line('Para leer el rol de esa tabla, en AppServiceProvider::boot():');
-            $this->line("  \\Flags::resolveRoleUsing(fn (\$user) => \\DB::table('{$pivot['table']}')->where('{$pivot['user']}', \$user->getKey())->value('{$pivot['role']}'));");
+        if (! $candidates) {
+            $this->warn('No se encontró en la base de datos dónde guarda el sistema el rol de cada usuario.');
+            if ($code) {
+                $this->line('En el código sí salen estos roles: '.implode(', ', array_slice($code, 0, 12)).'.');
+            }
         }
 
         $options = [];
         foreach ($candidates as $candidate) {
-            $label = $candidate['attribute'].': '.implode(', ', array_slice($candidate['roles'], 0, 6))
+            $label = $candidate['description'].': '.implode(', ', array_slice($candidate['roles'], 0, 6))
                 .(count($candidate['roles']) > 6 ? '...' : '').($candidate['attribute'] === $current ? '  (la de ahora)' : '');
             $options[$label] = $candidate['attribute'];
         }
-        $pivotNames = array_values(array_unique(array_merge(...array_column($pivots, 'names') ?: [[]])));
-        if ($pivotNames) {
-            $options['Solo enviar los roles de la tabla '.$pivots[0]['table'].': '.implode(', ', array_slice($pivotNames, 0, 6))] = '__pivot';
+        if ($code) {
+            $options['Solo enviar los roles del código: '.implode(', ', array_slice($code, 0, 6)).(count($code) > 6 ? '...' : '')] = '__code';
         }
         $options['Escribirlos a mano'] = '__typed';
         $options['Salir sin cambiar nada'] = '__exit';
@@ -79,11 +80,11 @@ class FlagsRolesCommand extends Command
             // Sin preguntar: se envía lo que ya se lee y se muestran las opciones.
             $this->line('');
             foreach (array_keys($options) as $label) {
-                if (! in_array($options[$label], ['__typed', '__exit', '__pivot'], true)) {
+                if (! in_array($options[$label], ['__typed', '__exit', '__code'], true)) {
                     $this->line('  '.$label);
+                    $this->line('      php artisan flags:roles --attribute='.$options[$label]);
                 }
             }
-            $this->line('Para usar una: php artisan flags:roles --attribute=<columna>');
 
             return $current !== null ? $this->send($flags, $flags->rolesOf($current)) : self::SUCCESS;
         }
@@ -94,7 +95,7 @@ class FlagsRolesCommand extends Command
         return match ($choice) {
             '__exit' => self::SUCCESS,
             '__typed' => $this->typed($flags),
-            '__pivot' => $this->send($flags, $pivotNames),
+            '__code' => $this->send($flags, $code),
             default => $this->useAttribute($flags, $choice, $current),
         };
     }
@@ -115,7 +116,8 @@ class FlagsRolesCommand extends Command
         }
         $this->line("Roles en {$attribute}: ".implode(', ', $roles));
 
-        $result = $this->send($flags, $roles);
+        $labels = $flags->roleLabels($attribute);
+        $result = $this->send($flags, array_map(fn (string $role) => ['value' => $role, 'label' => $labels[$role] ?? null], $roles));
 
         // Si ya se leía de ahí sin configurarlo, no hace falta tocar el .env.
         if ($configured !== $attribute && $attribute !== $current) {
@@ -142,7 +144,7 @@ class FlagsRolesCommand extends Command
 
         $result = $this->send($flags, $roles);
         $this->line('El portal ya los conoce. Para saber el rol de cada usuario, el paquete necesita leerlo de algún sitio:');
-        $this->line('FLAGS_ROLE_ATTRIBUTE=<columna> en el .env o Flags::resolveRoleUsing(fn ($user) => ...) en AppServiceProvider.');
+        $this->line('FLAGS_ROLE_ATTRIBUTE=<columna> (o tabla.columna) en el .env, o Flags::resolveRoleUsing(fn ($user) => ...) en AppServiceProvider.');
 
         return $result;
     }
@@ -186,7 +188,7 @@ class FlagsRolesCommand extends Command
      * Columnas de la tabla de usuarios que pueden ser el rol: pocos valores distintos
      * y repetidos entre usuarios. Primero las que se llaman como un rol.
      *
-     * @return list<array{attribute: string, roles: list<string>}>
+     * @return list<array{attribute: string, description: string, roles: list<string>}>
      */
     private function candidates(): array
     {
@@ -231,7 +233,21 @@ class FlagsRolesCommand extends Command
 
         usort($found, fn ($a, $b) => $b['score'] <=> $a['score']);
 
-        return array_map(fn ($candidate) => ['attribute' => $candidate['attribute'], 'roles' => array_values($candidate['roles'])], array_slice($found, 0, 8));
+        // Lo que dice la estructura de la base (columnas que apuntan a otra tabla, tablas
+        // que unen usuarios con roles, sí/no) va antes: trae los nombres, no los números.
+        $schema = new RoleSchema;
+        $result = [];
+        foreach ($schema->candidates($user) as $source) {
+            $roles = array_keys($schema->rolesOf($source));
+            if ($roles) {
+                $result[$source['attribute']] = ['attribute' => $source['attribute'], 'description' => $schema->describe($source), 'roles' => $roles];
+            }
+        }
+        foreach ($found as $candidate) {
+            $result[$candidate['attribute']] ??= ['attribute' => $candidate['attribute'], 'description' => 'columna '.$candidate['attribute'], 'roles' => array_values($candidate['roles'])];
+        }
+
+        return array_slice(array_values($result), 0, 10);
     }
 
     /** 2 si la columna se llama como un rol (rol, perfil_id, tipo_usuario...), 1 si lo parece, 0 si no. */
@@ -244,43 +260,6 @@ class FlagsRolesCommand extends Command
         $parts = array_map('strtolower', array_filter($parts, fn ($part) => ! in_array(strtolower($part), ['id', 'cod', 'codigo'], true)));
 
         return array_intersect($parts, self::ROLE_WORDS) || in_array(implode('', $parts), self::ROLE_WORDS, true) ? 1 : 0;
-    }
-
-    /**
-     * Tablas que unen usuarios con roles (usuario_rol: usuario_id + rol_id), para un
-     * sistema donde el rol no está en la tabla de usuarios.
-     *
-     * @return list<array{table: string, user: string, role: string, names: list<string>}>
-     */
-    private function pivotTables(): array
-    {
-        $user = $this->userModel();
-        if ($user === null) {
-            return [];
-        }
-
-        try {
-            $tables = array_map(fn ($table) => (string) $table['name'], Schema::getTables());
-        } catch (Throwable) {
-            return [];
-        }
-
-        $singular = rtrim($user->getTable(), 's');
-        $userKeys = ['user_id', 'usuario_id', 'id_usuario', 'idusuario', $user->getForeignKey(), $singular.'_id', 'id_'.$singular];
-        $pivots = [];
-        foreach ($tables as $table) {
-            if ($table === $user->getTable() || ! preg_match('/rol|role|perfil|cargo|grupo|group|permis/i', $table)) {
-                continue;
-            }
-            $columns = Schema::getColumnListing($table);
-            $userColumn = collect($userKeys)->first(fn ($key) => in_array($key, $columns, true));
-            $roleColumn = collect($columns)->first(fn ($column) => in_array($column, FlagsClient::ROLE_ATTRIBUTES, true) && preg_match('/(^id_?|_id$)/', $column));
-            if ($userColumn !== null && $roleColumn !== null) {
-                $pivots[] = ['table' => $table, 'user' => $userColumn, 'role' => $roleColumn, 'names' => app(FlagsClient::class)->rolesOf($roleColumn) ?: []];
-            }
-        }
-
-        return $pivots;
     }
 
     private function userModel(): ?Model

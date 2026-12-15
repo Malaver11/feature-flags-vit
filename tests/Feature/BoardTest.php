@@ -185,20 +185,21 @@ class BoardTest extends TestCase
             'enabled' => false, 'percentage' => 25, 'reason' => 'Falla el cobro',
         ])->assertSessionHasNoErrors();
 
-        // Release Manager: aprueba o rechaza la propuesta de producción y puede volver atrás.
+        // Release Manager: aprueba (ya o para una fecha) o rechaza la propuesta de producción,
+        // y puede volver atrás (ya o programado).
         $this->actingAs($this->user('release@example.com'))->get('/board')
             ->assertInertia(fn (Assert $page) => $page
-                ->where('columns.proposed.cards.0.actions', ['approve', 'reject'])
-                ->where('columns.applied.cards.0.actions', ['revert'])
+                ->where('columns.proposed.cards.0.actions', ['approve', 'reject', 'schedule'])
+                ->where('columns.applied.cards.0.actions', ['revert', 'schedule_back'])
                 ->where('columns.applied.cards.0.revert.current.enabled', false)
                 ->where('columns.applied.cards.0.revert.target.enabled', true));
 
-        // Quien la propuso solo puede retirarla; en producción no puede volver atrás.
+        // Quien la propuso puede retirarla o editarla; en producción no vuelve atrás, lo propone.
         $this->actingAs($this->user('developer@example.com'))->get('/board')
             ->assertInertia(fn (Assert $page) => $page
-                ->where('columns.proposed.cards.0.actions', ['cancel'])
-                ->where('columns.applied.cards.0.actions', [])
-                ->where('columns.applied.cards.0.revert', null));
+                ->where('columns.proposed.cards.0.actions', ['cancel', 'edit'])
+                ->where('columns.applied.cards.0.actions', ['propose_back'])
+                ->where('columns.applied.cards.0.revert.target.enabled', true));
 
         // Viewer: nada se arrastra.
         $this->actingAs($this->user('viewer@example.com'))->get('/board')
@@ -219,7 +220,7 @@ class BoardTest extends TestCase
 
         $this->actingAs($this->user('developer@example.com'))->get('/board')
             ->assertInertia(fn (Assert $page) => $page
-                ->where('columns.scheduled.cards.0.actions', ['cancel']));
+                ->where('columns.scheduled.cards.0.actions', ['cancel', 'edit', 'run']));
         $this->actingAs($this->user('viewer@example.com'))->get('/board')
             ->assertInertia(fn (Assert $page) => $page->where('columns.scheduled.cards.0.actions', []));
     }

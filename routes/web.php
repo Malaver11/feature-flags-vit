@@ -4,6 +4,7 @@ use App\Http\Controllers\ApplicationController;
 use App\Http\Controllers\AuditLogController;
 use App\Http\Controllers\BackupController;
 use App\Http\Controllers\BoardController;
+use App\Http\Controllers\BoardMoveController;
 use App\Http\Controllers\ChangeRequestController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\ErrorReportController;
@@ -111,6 +112,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // Tokens, uno por ambiente: el Developer genera los de desarrollo y pruebas; el resto, el Admin.
     Route::get('applications', [ApplicationController::class, 'index'])->name('applications.index');
     Route::post('applications', [ApplicationController::class, 'store'])->name('applications.store');
+    Route::patch('applications/settings', [ApplicationController::class, 'updateSettings'])->name('applications.settings');
     Route::post('applications/{application:key}/token', [ApplicationController::class, 'issueToken'])
         ->name('applications.token');
     Route::post('applications/{application:key}/package', [ApplicationController::class, 'package'])
@@ -142,6 +144,16 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // --- Tablero Kanban ---
     // Solo lectura: Propuesto → Programado → Aplicado, Rechazado y Revertido.
     Route::get('board', BoardController::class)->name('board.index');
+    // Lo que se hace desde el Tablero además de los atajos de siempre (ver BoardMoveController).
+    Route::get('board/catalog', [BoardMoveController::class, 'catalog'])->name('board.catalog');
+    Route::patch('board/proposals/{changeRequest}', [BoardMoveController::class, 'updateProposal'])->name('board.proposals.update');
+    Route::post('board/proposals/{changeRequest}/schedule', [BoardMoveController::class, 'scheduleProposal'])->name('board.proposals.schedule');
+    Route::post('board/proposals/{changeRequest}/resubmit', [BoardMoveController::class, 'resubmit'])->name('board.proposals.resubmit');
+    Route::patch('board/scheduled/{scheduledChange}', [BoardMoveController::class, 'updateScheduled'])->name('board.scheduled.update');
+    Route::post('board/scheduled/{scheduledChange}/run', [BoardMoveController::class, 'runScheduled'])->name('board.scheduled.run');
+    Route::post('board/history/{auditLog}/redo', [BoardMoveController::class, 'redo'])->name('board.history.redo');
+    Route::post('board/history/{auditLog}/propose', [BoardMoveController::class, 'proposeFromHistory'])->name('board.history.propose');
+    Route::post('board/history/{auditLog}/schedule', [BoardMoveController::class, 'scheduleFromHistory'])->name('board.history.schedule');
 
     // --- Usuarios (solo Admin) ---
     // No hay registro público: los crea el Admin con su rol y les llega un enlace para la contraseña.

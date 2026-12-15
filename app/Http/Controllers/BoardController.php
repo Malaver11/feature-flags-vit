@@ -72,7 +72,7 @@ class BoardController extends Controller
         $proposals = fn (string $status) => ChangeRequest::where('status', $status)
             ->with(['application', 'environment:id,key,name', 'requester:id,name', 'decider:id,name',
                 // Con los eliminados: las propuestas antiguas de un flag eliminado se siguen viendo.
-                'items.state.featureWithTrashed:id,key,name,deleted_at'])
+                'items.state.featureWithTrashed:id,key,name,deleted_at', 'items.state.feature', 'items.state.environment:id,key,name'])
             ->when($application, fn (Builder $q, $key) => $q->whereHas(
                 'application', fn (Builder $app) => $app->withTrashed()->where('key', $key),
             ))
@@ -111,8 +111,16 @@ class BoardController extends Controller
             'actions' => array_keys(array_filter([
                 'approve' => $viewer->can('decide', $change),
                 'reject' => $viewer->can('decide', $change),
+                // Aprobarla para una fecha: solo si los programados pueden hacer sus cambios.
+                'schedule' => $viewer->can('decide', $change) && $change->items->every(
+                    fn (ChangeRequestItem $item) => BoardMoveController::scheduleProblem(
+                        $item->state, EnvironmentFeature::normalizeValue($item->new_value, $change->application)) === null),
                 'cancel' => $viewer->can('cancel', $change),
+                'edit' => $viewer->can('update', $change),
+                'resubmit' => $viewer->can('resubmit', $change),
             ])),
+            // Con un solo flag se edita también su valor; con varios, solo el motivo.
+            'single' => $change->items->count() === 1,
         ];
 
         $proposed = $proposals(ChangeRequest::STATUS_PENDING)->oldest()->get();
@@ -166,7 +174,19 @@ class BoardController extends Controller
                     'ref' => $first->id,
                     // Los de una misma vez (batch) se cancelan juntos, como en Feature Flags.
                     'group' => $first->batch_id !== null,
-                    'actions' => $group->contains(fn (ScheduledChange $c) => $viewer->can('update', $c->state)) ? ['cancel'] : [],
+                    // Cancelar, editar y aplicar ya: quien puede cambiar ese ambiente (en producción,
+                    // Release Manager o Admin). Editar y aplicar piden poder cambiarlos todos.
+                    'actions' => array_keys(array_filter([
+                        'cancel' => $group->contains(fn (ScheduledChange $c) => $viewer->can('update', $c->state)),
+                        'edit' => $group->every(fn (ScheduledChange $c) => $viewer->can('update', $c->state)),
+                        'run' => $group->every(fn (ScheduledChange $c) => $viewer->can('update', $c->state)),
+                    ])),
+                    // Para el formulario de editar.
+                    'schedule' => [
+                        'run_at' => $first->run_at->toIso8601String(),
+                        'enabled' => $first->enabled,
+                        'percentage' => $first->percentage,
+                    ],
                 ];
             })
             ->values();
@@ -191,12 +211,14 @@ class BoardController extends Controller
             ->latest('id');
 
         $logCard = function (AuditLog $log) use ($viewer) {
-            // Volver atrás: la misma regla que el Historial (algo que cambiar y permiso en ese ambiente).
-            $target = $log->reverts_id === null ? $log->revertTarget() : null;
-            $state = $target === null ? null : EnvironmentFeature::where('feature_id', $log->feature_id)
-                ->where('environment_id', $log->environment_id)->first();
+            // Volver a como estaba antes de este registro: deshacer un cambio aplicado o
+            // rehacer uno revertido. La misma regla que el Historial: algo que cambiar y permiso.
+            $target = $log->revertTarget();
+            $state = $target === null ? null : EnvironmentFeature::with('feature.application', 'environment')
+                ->where('feature_id', $log->feature_id)->where('environment_id', $log->environment_id)->first();
             $current = $state?->snapshot($log->feature->application);
-            $canRevert = $state !== null && $current !== $target && $viewer->can('update', $state);
+            $changes = $state !== null && $current !== $target;
+            $canUpdate = $changes && $viewer->can('update', $state);
 
             return [
                 'id' => "al-{$log->id}",
@@ -216,9 +238,16 @@ class BoardController extends Controller
                 'link' => 'audit',
                 'link_feature' => $log->feature_id,
                 'ref' => $log->id,
-                'actions' => $canRevert ? ['revert'] : [],
-                // Para el diálogo de volver atrás: cómo está ahora y cómo quedará.
-                'revert' => $canRevert ? [
+                'actions' => array_keys(array_filter([
+                    // Aplicado -> Revertido (deshacer) o Revertido -> Aplicado (rehacer).
+                    'revert' => $canUpdate && $log->reverts_id === null,
+                    'redo' => $canUpdate && $log->reverts_id !== null,
+                    // Lo mismo, pero como propuesta (Developer en producción) o programado.
+                    'propose_back' => $changes && $viewer->can('propose', $state),
+                    'schedule_back' => $canUpdate && BoardMoveController::scheduleProblem($state, $target) === null,
+                ])),
+                // Para el diálogo: cómo está ahora y cómo quedará.
+                'revert' => $canUpdate || ($changes && $viewer->can('propose', $state)) ? [
                     'current' => $current,
                     'target' => $target,
                     'changed_since' => $current !== EnvironmentFeature::normalizeValue((array) $log->new_value, $log->feature->application),
@@ -243,11 +272,17 @@ class BoardController extends Controller
             'since' => $since->toDateString(), // para el enlace "Ver todas en el Historial"
             'filters' => (object) $filters, // (object) para que llegue como {} y no [] si está vacío
             'options' => [
-                'applications' => Application::withTrashed()->orderBy('name')->get()
+                'applications' => Application::forFilters()
                     ->map(fn (Application $app) => ['key' => $app->key, 'name' => $app->displayName()])
                     ->values(),
                 'users' => User::orderBy('name')->get(['id', 'name']),
                 'environments' => Environment::orderBy('sort_order')->get(['key', 'name']),
+            ],
+            // "+ Nuevo" en Propuesto (quien puede proponer) y en Programado (quien puede cambiar algún ambiente).
+            'create' => [
+                'applications' => BoardMoveController::creatableApplications($viewer),
+                'propose' => Environment::pluck('key')->contains(fn (string $key) => $viewer->role->canProposeEnvironment($key)),
+                'schedule' => Environment::pluck('key')->contains(fn (string $key) => $viewer->role->canEditEnvironment($key)),
             ],
         ]);
     }

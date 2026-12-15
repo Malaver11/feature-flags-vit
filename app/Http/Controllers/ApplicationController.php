@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Enums\Role;
 use App\Models\Application;
 use App\Models\ApplicationToken;
 use App\Models\Environment;
+use App\Models\Setting;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -89,7 +91,57 @@ class ApplicationController extends Controller
                 ->values(),
             // Para las instrucciones de conexión.
             'portalUrl' => config('app.url'),
+            // Solo el Admin: las eliminadas y hasta cuándo salen en los filtros.
+            'deleted' => $user->role === Role::Admin ? $this->deletedApplications() : null,
         ]);
+    }
+
+    /**
+     * PATCH /applications/settings (solo Admin)
+     * Días que una aplicación eliminada sigue en los filtros del Tablero, el Historial
+     * y Problemas. No borra nada: su historial se conserva.
+     */
+    public function updateSettings(Request $request): RedirectResponse
+    {
+        abort_unless($request->user()->role === Role::Admin, 403);
+
+        $days = (int) $request->validate([
+            'deleted_visible_days' => ['required', 'integer', 'min:0', 'max:3650'],
+        ], [
+            'deleted_visible_days.required' => 'Indica cuántos días.',
+            'deleted_visible_days.max' => 'Como mucho 3650 días (10 años).',
+        ])['deleted_visible_days'];
+
+        Setting::put(Application::DELETED_VISIBLE_DAYS_SETTING, (string) $days);
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => $days === 0
+            ? 'Las aplicaciones eliminadas ya no salen en los filtros. Su historial se conserva.'
+            : "Las aplicaciones eliminadas saldrán en los filtros durante {$days} días. Su historial se conserva."]);
+
+        return back();
+    }
+
+    /**
+     * @return array{days: int, applications: list<array{name: string, deleted_at: string, visible_until: string, visible: bool}>}
+     */
+    private function deletedApplications(): array
+    {
+        $days = Application::deletedVisibleDays();
+
+        return [
+            'days' => $days,
+            'applications' => array_values(Application::onlyTrashed()->latest('deleted_at')->get()
+                ->map(function (Application $app) use ($days) {
+                    $until = $app->deleted_at->copy()->addDays($days);
+
+                    return [
+                        'name' => $app->name,
+                        'deleted_at' => $app->deleted_at->format('d/m/Y'),
+                        'visible_until' => $until->format('d/m/Y'),
+                        'visible' => $until->isFuture(),
+                    ];
+                })->all()),
+        ];
     }
 
     /**

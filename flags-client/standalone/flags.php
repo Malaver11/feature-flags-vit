@@ -58,9 +58,11 @@ namespace FlagsPortal {
         'user' => null,
 
         // Clave de $_SESSION con el rol del usuario. Con ella, en el portal se puede
-        // encender un flag solo para ciertos roles. null = se busca sola entre: rol, role,
-        // perfil, id_rol, rol_id, idRol, id_perfil, perfil_id, cargo, tipo_usuario, nivel.
-        // false = no se envían roles.
+        // encender un flag solo para ciertos roles. null = se busca sola: rol, role, perfil,
+        // id_rol, rol_id, idRol, id_perfil, perfil_id, cargo, tipo_usuario, nivel..., también
+        // dentro de los datos del usuario ($_SESSION['usuario']['rol']), la clave que use el
+        // código del sistema y, si solo hay un sí/no (is_admin, es_admin), los roles "admin"
+        // y "usuario". Dentro de otra clave: 'usuario.rol'. false = no se envían roles.
         'role' => null,
 
         // OPCIONAL. Nombres legibles de los roles: ['1' => 'Administrador'].
@@ -221,6 +223,18 @@ namespace FlagsPortal {
             'tipo_usuario', 'tipoUsuario', 'user_type', 'usertype', 'cargo', 'nivel', 'nivel_acceso',
             'privilegio', 'tipo', 'id_rol', 'rol_id', 'role_id', 'idRol', 'idrol', 'id_perfil', 'perfil_id',
             'idPerfil', 'idperfil', 'id_tipo_usuario', 'tipo_usuario_id', 'cargo_id', 'id_cargo',
+        ];
+
+        /** Claves sí/no de $_SESSION que dicen si el usuario es administrador. */
+        public const ADMIN_KEYS = [
+            'is_admin', 'isAdmin', 'es_admin', 'esAdmin', 'admin', 'administrador', 'es_administrador',
+            'esAdministrador', 'is_superadmin', 'super_admin', 'superadmin', 'superusuario', 'es_superusuario',
+        ];
+
+        /** Claves de $_SESSION que suelen guardar los datos del usuario (con su rol dentro). */
+        public const USER_SESSION_KEYS = [
+            'usuario', 'user', 'auth', 'login', 'sesion', 'session', 'datos_usuario', 'datosUsuario', 'userdata',
+            'user_data', 'usuario_actual', 'current_user', 'logged_user', 'empleado', 'cuenta',
         ];
 
         /** Primeras palabras que indican una acción sobre el módulo: eliminar_producto -> producto. */
@@ -760,6 +774,12 @@ HTML;
                 self::rememberScannedModules();
             }
 
+            // Una vez al día, los roles del sistema (código y base de datos): así el portal
+            // los tiene todos aunque todavía no haya entrado nadie con cada uno.
+            if (CONFIG['role'] !== false && self::cacheGet('roles-scanned') === null && ! self::rememberDiscoveredRoles()) {
+                self::cachePut('roles-scanned', true, 86400);
+            }
+
             // Los flags y roles de CONFIG se envían la primera vez y cada vez que cambian.
             $declaredChanged = (CONFIG['flags'] || CONFIG['roles']) && self::cacheGet(self::declaredKey()) === null;
 
@@ -778,10 +798,218 @@ HTML;
                 if ($scan) {
                     self::cachePut('scanned', true, 3600);
                 }
+                self::cachePut('roles-scanned', true, 86400);
             }
 
             self::$pending = ['flags' => [], 'roles' => []];
             self::$used = [];
+        }
+
+        /**
+         * Busca los roles del sistema y los deja para enviar: los del código (comparaciones
+         * con el rol, volcados .sql) y la tabla de roles de su base de datos, leída con la
+         * conexión que el propio sistema abrió (solo un SELECT). También recuerda la clave
+         * de $_SESSION con el rol si el código usa una poco habitual. false si no encontró nada.
+         */
+        private static function rememberDiscoveredRoles(): bool
+        {
+            try {
+                $found = self::findRolesInCode();
+            } catch (\Throwable $e) {
+                $found = ['key' => null, 'roles' => [], 'session' => []];
+            }
+            if (CONFIG['role'] === null && $found['key'] !== null && ! in_array($found['key'], self::ROLE_KEYS, true)) {
+                self::cachePut('role-key', $found['key'], 30 * 86400);
+            }
+
+            // ¿La sesión guarda el número del rol (id_perfil = 2) o su nombre?
+            $current = self::role(self::session());
+            $byId = $current !== null ? ctype_digit($current) : ($found['key'] !== null && preg_match('/(^id_?|_id$|^id[A-Z]|Id$)/', $found['key']));
+
+            $roles = [];
+            $database = self::rolesFromDatabase();
+            foreach ($database as $id => $name) {
+                $roles[$byId ? (string) $id : $name] = ['value' => $byId ? (string) $id : $name, 'label' => $byId ? $name : null];
+            }
+            foreach ($found['roles'] as $role) {
+                // Con números, el nombre que sale en el código ya va como etiqueta.
+                if (! isset($roles[$role['value']]) && ! ($byId && in_array($role['value'], $database, true))) {
+                    $roles[$role['value']] = ['value' => $role['value'], 'label' => $role['label']];
+                }
+            }
+
+            foreach (array_slice($roles, 0, 50, true) as $value => $role) {
+                self::$pending['roles'][(string) $value] = $role;
+            }
+
+            return (bool) $roles;
+        }
+
+        /**
+         * [id => nombre] de la tabla de roles (roles, perfiles, tbl_roles, grupos...) de la base
+         * del sistema, con su propia conexión PDO o mysqli si la dejó en una variable global (o
+         * en una propiedad de un objeto o clase suya). [] si no la encuentra o algo falla.
+         */
+        private static function rolesFromDatabase(): array
+        {
+            $db = self::findConnection();
+            if ($db === null) {
+                return [];
+            }
+
+            try {
+                $driver = $db instanceof \PDO ? $db->getAttribute(\PDO::ATTR_DRIVER_NAME) : 'mysql';
+                $tables = self::query($db, $driver === 'pgsql'
+                    ? 'select tablename from pg_tables where schemaname = any(current_schemas(false))'
+                    : ($driver === 'sqlite' ? "select name from sqlite_master where type = 'table'"
+                    : 'select table_name from information_schema.tables where table_schema = database()'));
+
+                $scored = [];
+                foreach ($tables as $row) {
+                    $table = (string) $row[0];
+                    $parts = preg_split('/_|(?<=[a-z])(?=[A-Z])/', $table) ?: [];
+                    $parts = array_map('strtolower', $parts);
+                    $joined = implode('', $parts);
+                    // Las que unen usuarios con roles (usuario_rol) y las de permisos no son la lista.
+                    if (array_intersect($parts, ['usuario', 'usuarios', 'user', 'users', 'permiso', 'permisos', 'permission', 'permissions'])) {
+                        continue;
+                    }
+                    if (array_intersect($parts, ['rol', 'roles', 'role', 'perfil', 'perfiles', 'cargo', 'cargos', 'privilegio', 'privilegios'])
+                        || in_array($joined, ['tipousuario', 'tiposusuario', 'tiposusuarios', 'usertypes', 'usertype', 'nivelesacceso'], true)) {
+                        $scored[$table] = 2;
+                    } elseif (array_intersect($parts, ['grupo', 'grupos', 'nivel', 'niveles', 'puesto', 'puestos'])) {
+                        $scored[$table] = 1;
+                    }
+                }
+                arsort($scored);
+
+                foreach (array_keys($scored) as $table) {
+                    $columns = [];
+                    $info = $driver === 'sqlite'
+                        ? self::query($db, 'pragma table_info('.self::quote($table, $driver).')')
+                        : self::query($db, 'select column_name, data_type from information_schema.columns where table_name = '
+                            .self::literal($table).($driver === 'pgsql' ? ' and table_schema = any(current_schemas(false))' : ' and table_schema = database()'));
+                    foreach ($info as $column) {
+                        $columns[strtolower((string) ($driver === 'sqlite' ? $column[1] : $column[0]))] = strtolower((string) ($driver === 'sqlite' ? $column[2] : $column[1]));
+                    }
+                    $base = preg_replace('/^(tbl_|tb_|t_|cat_)|e?s$/', '', strtolower($table));
+                    $id = null;
+                    foreach (['id', 'id_'.$base, $base.'_id', 'id'.$base, 'codigo', 'cod', 'code'] as $candidate) {
+                        if (isset($columns[$candidate])) {
+                            $id = $candidate;
+                            break;
+                        }
+                    }
+                    $name = null;
+                    foreach (['nombre', 'name', 'nombre_'.$base, $base.'_nombre', 'descripcion', 'description', 'titulo', 'title', $base, 'slug'] as $candidate) {
+                        if (isset($columns[$candidate]) && preg_match('/char|text|string/', $columns[$candidate])) {
+                            $name = $candidate;
+                            break;
+                        }
+                    }
+                    if ($id === null || $name === null) {
+                        continue;
+                    }
+                    $rows = self::query($db, 'select '.self::quote($id, $driver).', '.self::quote($name, $driver).' from '
+                        .self::quote($table, $driver).' order by 1 limit 51');
+                    if (! $rows || count($rows) > 50) {
+                        continue;
+                    }
+                    $roles = [];
+                    foreach ($rows as $row) {
+                        if ($row[1] !== null && trim((string) $row[1]) !== '') {
+                            $roles[(string) $row[0]] = substr(trim((string) $row[1]), 0, 100);
+                        }
+                    }
+                    if ($roles) {
+                        return $roles;
+                    }
+                }
+            } catch (\Throwable $e) {
+                return [];
+            }
+
+            return [];
+        }
+
+        /** La conexión PDO o mysqli del sistema: en una variable global o en una propiedad suya. */
+        private static function findConnection()
+        {
+            $isConnection = function ($value) {
+                return $value instanceof \PDO || $value instanceof \mysqli;
+            };
+            $holders = [];
+            foreach ($GLOBALS as $value) {
+                if ($isConnection($value)) {
+                    return $value;
+                }
+                if (is_object($value)) {
+                    $holders[] = $value;
+                }
+            }
+            // $db = new Database(); con la conexión en $db->conn (aunque sea privada).
+            foreach ($holders as $object) {
+                foreach ((new \ReflectionObject($object))->getProperties() as $property) {
+                    if (! $property->isStatic()) {
+                        $property->setAccessible(true);
+                        if ($property->isInitialized($object) && $isConnection($value = $property->getValue($object))) {
+                            return $value;
+                        }
+                    }
+                }
+            }
+            // class Conexion { private static $pdo; } en los archivos del sistema.
+            foreach (get_declared_classes() as $class) {
+                $reflection = new \ReflectionClass($class);
+                $file = $reflection->getFileName();
+                if (! $reflection->isUserDefined() || $file === false || strpos($file, __DIR__) !== 0 || $class === self::class) {
+                    continue;
+                }
+                foreach ($reflection->getProperties(\ReflectionProperty::IS_STATIC) as $property) {
+                    $property->setAccessible(true);
+                    if ($property->isInitialized() && $isConnection($value = $property->getValue())) {
+                        return $value;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        /** Filas (listas de valores) de una consulta de lectura, con PDO o mysqli. */
+        private static function query($db, string $sql): array
+        {
+            if ($db instanceof \PDO) {
+                $statement = $db->query($sql);
+                if ($statement === false) {
+                    return [];
+                }
+                $rows = $statement->fetchAll(\PDO::FETCH_NUM);
+                $statement->closeCursor();
+
+                return $rows ?: [];
+            }
+            $result = $db->query($sql);
+            if (! $result instanceof \mysqli_result) {
+                return [];
+            }
+            $rows = [];
+            while ($row = $result->fetch_row()) {
+                $rows[] = $row;
+            }
+            $result->free();
+
+            return $rows;
+        }
+
+        private static function quote(string $name, string $driver): string
+        {
+            return $driver === 'mysql' ? '`'.str_replace('`', '``', $name).'`' : '"'.str_replace('"', '""', $name).'"';
+        }
+
+        private static function literal(string $value): string
+        {
+            return "'".str_replace("'", "''", $value)."'";
         }
 
         /**
@@ -2650,20 +2878,93 @@ HTML;
                 return null;
             }
 
-            $keys = CONFIG['role'] !== null ? [CONFIG['role']] : self::ROLE_KEYS;
-
-            foreach ($keys as $key) {
-                $role = $session[$key] ?? null;
-                // ['id' => 1, 'nombre' => 'Admin'] -> "Admin".
-                if (is_array($role)) {
-                    $role = $role['nombre'] ?? $role['name'] ?? $role['rol'] ?? $role['id'] ?? null;
+            // Puesta a mano: 'rol' o, dentro de otra clave, 'usuario.rol'.
+            if (CONFIG['role'] !== null) {
+                $value = $session;
+                foreach (explode('.', CONFIG['role']) as $part) {
+                    $value = self::fields($value)[$part] ?? null;
                 }
-                if (is_scalar($role) && $role !== '' && ! is_bool($role)) {
-                    return substr((string) $role, 0, 50);
+
+                $last = substr((string) strrchr('.'.CONFIG['role'], '.'), 1);
+
+                return in_array(strtolower($last), array_map('strtolower', self::ADMIN_KEYS), true) && self::isYesNo($value)
+                    ? self::adminRole($last, $value) : self::roleValue($value);
+            }
+
+            // La clave que usa el código del sistema (búsqueda diaria o php flags.php roles), luego las habituales.
+            $learned = self::cacheGet('role-key');
+            $keys = is_string($learned) ? array_merge([$learned], self::ROLE_KEYS) : self::ROLE_KEYS;
+
+            // Arriba en la sesión y dentro de los datos del usuario ($_SESSION['usuario']['rol']).
+            $places = [$session];
+            foreach ($session as $key => $value) {
+                $fields = self::fields($value);
+                if ($fields && (in_array(strtolower((string) $key), array_map('strtolower', self::USER_SESSION_KEYS), true)
+                    || array_intersect(['id', 'id_usuario', 'user_id', 'usuario_id', 'email', 'correo', 'username', 'login'], array_keys($fields)))) {
+                    $places[] = $fields;
+                }
+            }
+
+            foreach ($places as $place) {
+                foreach ($keys as $key) {
+                    if (($role = self::roleValue($place[$key] ?? null)) !== null) {
+                        return $role;
+                    }
+                }
+            }
+
+            // Solo un sí/no de administrador: roles "admin" y "usuario".
+            foreach ($places as $place) {
+                foreach (self::ADMIN_KEYS as $key) {
+                    if (array_key_exists($key, $place) && self::isYesNo($place[$key])) {
+                        $admin = self::adminRole($key, true);
+                        self::remember('roles', $admin, ['value' => $admin, 'label' => 'Administrador']);
+                        self::remember('roles', 'usuario', ['value' => 'usuario', 'label' => 'Usuario']);
+
+                        return self::adminRole($key, $place[$key]);
+                    }
                 }
             }
 
             return null;
+        }
+
+        /** Texto del rol: ['id' => 1, 'nombre' => 'Admin'] -> "Admin"; un objeto igual; null si no hay. */
+        private static function roleValue($role): ?string
+        {
+            if (is_object($role)) {
+                $role = self::fields($role);
+            }
+            if (is_array($role)) {
+                $role = $role['nombre'] ?? $role['name'] ?? $role['rol'] ?? $role['descripcion'] ?? $role['id'] ?? null;
+            }
+
+            return is_scalar($role) && $role !== '' && ! is_bool($role) ? substr((string) $role, 0, 50) : null;
+        }
+
+        /** Campos de un array u objeto de la sesión (los públicos del objeto), o []. */
+        private static function fields($value): array
+        {
+            if (is_array($value)) {
+                return $value;
+            }
+
+            return is_object($value) ? get_object_vars($value) : [];
+        }
+
+        private static function isYesNo($value): bool
+        {
+            return is_bool($value) || in_array(is_string($value) ? strtolower($value) : $value,
+                [0, 1, '0', '1', 's', 'n', 'si', 'sí', 'no', 'y', 'yes', 't', 'f', 'true', 'false'], true);
+        }
+
+        /** is_admin = sí -> "admin", es_superusuario = sí -> "superusuario"; no -> "usuario". */
+        private static function adminRole(string $key, $value): string
+        {
+            $yes = $value === true || in_array(is_string($value) ? strtolower($value) : $value, [1, '1', 's', 'si', 'sí', 'y', 'yes', 't', 'true'], true);
+            $name = preg_replace('/^(is|es)_?/', '', strtolower($key));
+
+            return $yes ? ($name !== '' ? $name : 'admin') : 'usuario';
         }
 
         /**

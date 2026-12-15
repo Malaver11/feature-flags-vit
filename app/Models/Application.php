@@ -3,6 +3,8 @@
 namespace App\Models;
 
 use App\Services\FlagEvaluator;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -43,6 +45,11 @@ class Application extends Model
 
     public const STATUS_APPROVED = 'approved';
 
+    /** Ajuste (tabla settings): días que una aplicación eliminada sigue en los filtros. */
+    public const DELETED_VISIBLE_DAYS_SETTING = 'deleted_apps_visible_days';
+
+    public const DELETED_VISIBLE_DAYS_DEFAULT = 90;
+
     protected $fillable = ['key', 'name'];
 
     protected function casts(): array
@@ -80,6 +87,38 @@ class Application extends Model
     public function displayName(): string
     {
         return $this->trashed() ? "{$this->name} (eliminada)" : $this->name;
+    }
+
+    /**
+     * Días que una aplicación eliminada sigue en los filtros (Tablero, Historial,
+     * Problemas). Su historial se conserva siempre: pasado el plazo solo deja de
+     * ofrecerse en las listas. Lo cambia el Admin en Aplicaciones.
+     */
+    public static function deletedVisibleDays(): int
+    {
+        return (int) Setting::get(self::DELETED_VISIBLE_DAYS_SETTING, (string) self::DELETED_VISIBLE_DAYS_DEFAULT);
+    }
+
+    /**
+     * Las activas y las eliminadas hace menos de deletedVisibleDays() días.
+     *
+     * @param  Builder<self>  $query
+     */
+    public function scopeVisibleInFilters(Builder $query): void
+    {
+        $query->withTrashed()->where(fn (Builder $q) => $q->whereNull('deleted_at')
+            ->orWhere('deleted_at', '>=', now()->subDays(self::deletedVisibleDays())));
+    }
+
+    /**
+     * Opciones del filtro "Aplicación": primero las activas y al final las eliminadas
+     * que aún se muestran, como ['key' => ..., 'name' => 'POS (eliminada)'].
+     *
+     * @return Collection<int, static>
+     */
+    public static function forFilters(): Collection
+    {
+        return static::query()->visibleInFilters()->orderByRaw('deleted_at is not null')->orderBy('name')->get();
     }
 
     /**

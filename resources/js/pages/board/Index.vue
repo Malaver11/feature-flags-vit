@@ -1,12 +1,22 @@
 <script setup lang="ts">
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
-import { ArrowRight, GripVertical, Search, Trash2 } from '@lucide/vue';
+import {
+    ArrowRight,
+    GripVertical,
+    Pencil,
+    Plus,
+    Search,
+    Trash2,
+} from '@lucide/vue';
 import { computed, reactive, ref, watch } from 'vue';
 import AuditLogController from '@/actions/App/Http/Controllers/AuditLogController';
+import BoardMoveController from '@/actions/App/Http/Controllers/BoardMoveController';
 import ChangeRequestController from '@/actions/App/Http/Controllers/ChangeRequestController';
 import ScheduledChangeController from '@/actions/App/Http/Controllers/ScheduledChangeController';
 import Heading from '@/components/Heading.vue';
 import InputError from '@/components/InputError.vue';
+import RoleScope from '@/components/RoleScope.vue';
+import type { RoleMode } from '@/components/RoleScope.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -19,6 +29,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { jsonRequest } from '@/lib/jsonRequest';
 import { index as approvalsIndex } from '@/routes/approvals';
 import { index as auditIndex } from '@/routes/audit';
 import { index as boardIndex } from '@/routes/board';
@@ -52,14 +63,33 @@ type Card = {
     link_feature?: number;
     ref: number; // id de la propuesta, del cambio programado o del registro del historial
     actions: Action[]; // lo que puede hacer quien mira al arrastrarla
-    group?: boolean; // programado en grupo: se cancelan todos juntos
+    group?: boolean; // programado en grupo: se cancelan y se cambian todos juntos
+    single?: boolean; // propuesta de un solo flag: se puede cambiar el valor al editarla
+    schedule?: {
+        run_at: string; // ISO
+        enabled: boolean;
+        percentage: number | null;
+    };
     revert?: {
         current: FlagValue;
         target: FlagValue;
         changed_since: boolean;
     } | null;
 };
-type Action = 'approve' | 'reject' | 'cancel' | 'revert';
+// edit no se arrastra: es el botón "Editar" de la tarjeta.
+type Action =
+    | 'approve'
+    | 'reject'
+    | 'schedule'
+    | 'cancel'
+    | 'edit'
+    | 'resubmit'
+    | 'run'
+    | 'revert'
+    | 'redo'
+    | 'propose_back'
+    | 'schedule_back';
+type DragAction = Exclude<Action, 'edit'>;
 type ColumnKey = 'proposed' | 'scheduled' | 'applied' | 'rejected' | 'reverted';
 type Column = { cards: Card[]; total: number }; // total: aunque se muestren menos
 type Filters = {
@@ -78,6 +108,12 @@ const props = defineProps<{
         applications: { key: string; name: string }[];
         users: { id: number; name: string }[];
         environments: { key: string; name: string }[];
+    };
+    // "+ Nuevo" en Propuesto y Programado: dónde puede crear quien mira.
+    create: {
+        applications: { key: string; name: string }[];
+        propose: boolean;
+        schedule: boolean;
     };
 }>();
 
@@ -247,29 +283,59 @@ function moreLink(key: ColumnKey): string {
     return auditIndex.url({ query });
 }
 
-// ---- Arrastrar tarjetas: un atajo de las acciones de Aprobaciones, Feature Flags e Historial ----
-// A qué columna lleva cada acción. 'cancel' se suelta en la zona de abajo.
-const actionTarget: Record<Action, ColumnKey | 'cancel'> = {
+// ---- Mover tarjetas: un atajo de las acciones de Aprobaciones, Feature Flags e Historial ----
+// A qué columna lleva cada acción (Kanban: lo terminado no se mueve; sacarlo de
+// Aplicado o Revertido crea un cambio nuevo en la columna de destino).
+// 'cancel' se suelta en la zona de abajo, o en Rechazado si es un cambio programado.
+const actionTarget: Record<DragAction, ColumnKey | 'cancel'> = {
     approve: 'applied',
     reject: 'rejected',
-    revert: 'reverted',
+    schedule: 'scheduled',
     cancel: 'cancel',
+    resubmit: 'proposed',
+    run: 'applied',
+    revert: 'reverted',
+    redo: 'applied',
+    propose_back: 'proposed',
+    schedule_back: 'scheduled',
 };
 
 const dragging = ref<{ card: Card; from: ColumnKey } | null>(null);
 const over = ref<ColumnKey | 'cancel' | null>(null);
 
-// La acción que haría soltar la tarjeta que se arrastra en ese sitio, o null si ahí no se puede.
-function dropAction(target: ColumnKey | 'cancel'): Action | null {
-    return (
-        dragging.value?.card.actions.find(
-            (action) => actionTarget[action] === target,
-        ) ?? null
+function dragActions(card: Card): DragAction[] {
+    return card.actions.filter(
+        (action): action is DragAction => action !== 'edit',
     );
 }
 
+// La acción que haría soltar la tarjeta que se arrastra en ese sitio, o null si ahí no se puede.
+function dropAction(target: ColumnKey | 'cancel'): DragAction | null {
+    if (!dragging.value) {
+        return null;
+    }
+
+    const actions = dragActions(dragging.value.card);
+    const found = actions.find((action) => actionTarget[action] === target);
+
+    if (found) {
+        return found;
+    }
+
+    // Un cambio programado que se suelta en Rechazado: no se aplicará (se cancela).
+    if (
+        target === 'rejected' &&
+        dragging.value.from === 'scheduled' &&
+        actions.includes('cancel')
+    ) {
+        return 'cancel';
+    }
+
+    return null;
+}
+
 function startDrag(event: DragEvent, card: Card, from: ColumnKey) {
-    if (!card.actions.length) {
+    if (!dragActions(card).length) {
         event.preventDefault();
 
         return;
@@ -303,24 +369,51 @@ function drop(target: ColumnKey | 'cancel') {
 }
 
 // Qué dice la tarjeta al pasar el ratón: a dónde se puede llevar.
-const actionHints: Record<Action, string> = {
+const actionHints: Record<DragAction, string> = {
     approve: 'a Aplicado para aprobarla',
     reject: 'a Rechazado para rechazarla',
+    schedule: 'a Programado para aprobarla para una fecha',
+    resubmit: 'a Propuesto para proponerla otra vez',
+    run: 'a Aplicado para aplicarlo ya',
     revert: 'a Revertido para volver atrás',
+    redo: 'a Aplicado para rehacer el cambio',
+    propose_back: 'a Propuesto para pedir que se vuelva atrás',
+    schedule_back: 'a Programado para volver atrás en una fecha',
     cancel: 'abajo para cancelarla',
 };
 
 function dragHint(card: Card): string {
-    return 'Arrástrala ' + card.actions.map((a) => actionHints[a]).join(', o ');
+    return (
+        'Arrástrala ' +
+        dragActions(card)
+            .map((action) => actionHints[action])
+            .join(', o ')
+    );
 }
 
-// ---- El diálogo que confirma la acción (con motivo cuando hace falta) ----
-const pending = ref<{ card: Card; from: ColumnKey; action: Action } | null>(
-    null,
-);
-const actionForm = useForm({ note: '', reason: '' });
+// ---- Fechas: el <input type="datetime-local"> va en la hora del navegador; se envía en ISO ----
+function localInputValue(date: Date): string {
+    const pad = (n: number) => String(n).padStart(2, '0');
 
-function openAction(card: Card, from: ColumnKey, action: Action) {
+    return (
+        `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+        `T${pad(date.getHours())}:${pad(date.getMinutes())}`
+    );
+}
+
+const toIso = (value: string) => (value ? new Date(value).toISOString() : '');
+
+const minRunAt = computed(() => localInputValue(new Date()));
+
+// ---- El diálogo que confirma la acción (con motivo o fecha cuando hace falta) ----
+const pending = ref<{
+    card: Card;
+    from: ColumnKey;
+    action: DragAction;
+} | null>(null);
+const actionForm = useForm({ note: '', reason: '', run_at: '' });
+
+function openAction(card: Card, from: ColumnKey, action: DragAction) {
     actionForm.reset();
     actionForm.clearErrors();
     pending.value = { card, from, action };
@@ -335,27 +428,87 @@ const pendingOpen = computed({
     },
 });
 
+type Field = 'note' | 'reason' | 'run_at';
+
 const actionTexts: Record<
-    Action,
-    { title: string; button: string; field?: 'note' | 'reason' }
+    DragAction,
+    { title: string; button: string; fields: Field[]; danger?: boolean }
 > = {
-    approve: { title: 'Aprobar y aplicar', button: 'Aprobar', field: 'note' },
+    approve: {
+        title: 'Aprobar y aplicar',
+        button: 'Aprobar',
+        fields: ['note'],
+    },
     reject: {
         title: 'Rechazar la propuesta',
         button: 'Rechazar',
-        field: 'note',
+        fields: ['note'],
+        danger: true,
     },
-    revert: { title: 'Volver atrás', button: 'Volver atrás', field: 'reason' },
-    cancel: { title: 'Cancelar', button: 'Sí, cancelar' },
+    schedule: {
+        title: 'Aprobar para una fecha',
+        button: 'Aprobar y programar',
+        fields: ['run_at', 'note'],
+    },
+    resubmit: {
+        title: 'Proponer otra vez',
+        button: 'Proponer',
+        fields: ['reason'],
+    },
+    run: { title: 'Aplicar ya', button: 'Aplicar ya', fields: [] },
+    revert: {
+        title: 'Volver atrás',
+        button: 'Volver atrás',
+        fields: ['reason'],
+        danger: true,
+    },
+    redo: { title: 'Rehacer el cambio', button: 'Rehacer', fields: ['reason'] },
+    propose_back: {
+        title: 'Proponer volver atrás',
+        button: 'Proponer',
+        fields: ['reason'],
+    },
+    schedule_back: {
+        title: 'Volver atrás en una fecha',
+        button: 'Programar',
+        fields: ['run_at', 'reason'],
+    },
+    cancel: {
+        title: 'Cancelar',
+        button: 'Sí, cancelar',
+        fields: [],
+        danger: true,
+    },
 };
 
-// Errores de cada endpoint: approve los da en "approve", reject en "note", revert en "reason".
-const actionError = computed(
-    () =>
-        actionForm.errors.note ??
-        actionForm.errors.reason ??
-        (actionForm.errors as Record<string, string | undefined>).approve,
-);
+// Lo que pide el campo "Motivo" según la acción.
+const reasonPlaceholders: Partial<Record<DragAction, string>> = {
+    resubmit: 'Qué cambió desde que se rechazó',
+    revert: 'Por qué se vuelve atrás',
+    redo: 'Por qué se vuelve a aplicar',
+    propose_back: 'Por qué hay que volver atrás',
+    schedule_back: 'Por qué se vuelve atrás',
+};
+
+// Acciones que dejan el flag como estaba antes o después de un cambio del historial.
+const historyActions: DragAction[] = [
+    'revert',
+    'redo',
+    'propose_back',
+    'schedule_back',
+];
+
+// Cada endpoint da su error en un campo distinto (approve, run, enabled…): el primero que haya
+// y que no tenga su propio sitio en el formulario.
+const actionError = computed(() => {
+    const errors = actionForm.errors as Record<string, string | undefined>;
+
+    return (
+        errors.note ??
+        errors.reason ??
+        Object.entries(errors).find(([key]) => key !== 'run_at')?.[1]
+    );
+});
 
 function submitAction() {
     if (!pending.value) {
@@ -367,6 +520,7 @@ function submitAction() {
         preserveScroll: true,
         onSuccess: () => (pending.value = null),
     };
+    const group = card.group ? { query: { group: 1 } } : undefined;
 
     if (action === 'approve') {
         actionForm
@@ -376,10 +530,49 @@ function submitAction() {
         actionForm
             .transform((data) => ({ note: data.note }))
             .post(ChangeRequestController.reject.url(card.ref), options);
+    } else if (action === 'schedule') {
+        actionForm
+            .transform((data) => ({
+                run_at: toIso(data.run_at),
+                note: data.note || null,
+            }))
+            .post(BoardMoveController.scheduleProposal.url(card.ref), options);
+    } else if (action === 'resubmit') {
+        actionForm
+            .transform((data) => ({ reason: data.reason }))
+            .post(BoardMoveController.resubmit.url(card.ref), options);
+    } else if (action === 'run') {
+        actionForm
+            .transform(() => ({}))
+            .post(
+                BoardMoveController.runScheduled.url(card.ref, group),
+                options,
+            );
     } else if (action === 'revert') {
         actionForm
             .transform((data) => ({ reason: data.reason }))
             .post(AuditLogController.revert.url(card.ref), options);
+    } else if (action === 'redo') {
+        actionForm
+            .transform((data) => ({ reason: data.reason }))
+            .post(BoardMoveController.redo.url(card.ref), options);
+    } else if (action === 'propose_back') {
+        actionForm
+            .transform((data) => ({ reason: data.reason }))
+            .post(
+                BoardMoveController.proposeFromHistory.url(card.ref),
+                options,
+            );
+    } else if (action === 'schedule_back') {
+        actionForm
+            .transform((data) => ({
+                run_at: toIso(data.run_at),
+                reason: data.reason,
+            }))
+            .post(
+                BoardMoveController.scheduleFromHistory.url(card.ref),
+                options,
+            );
     } else if (from === 'proposed') {
         actionForm.delete(
             ChangeRequestController.cancel.url(card.ref),
@@ -387,14 +580,314 @@ function submitAction() {
         );
     } else {
         actionForm.delete(
-            ScheduledChangeController.destroy.url(
-                card.ref,
-                card.group ? { query: { group: 1 } } : undefined,
-            ),
+            ScheduledChangeController.destroy.url(card.ref, group),
             options,
         );
     }
 }
+
+// ---- Editar una propuesta pendiente o un cambio programado (botón "Editar") ----
+const editing = ref<{ card: Card; from: ColumnKey } | null>(null);
+const editForm = useForm({
+    enabled: true,
+    percentage: 100 as number | '',
+    roles_mode: 'all' as RoleMode,
+    roles: [] as string[],
+    users: '',
+    run_at: '',
+    reason: '',
+});
+
+const editOpen = computed({
+    get: () => editing.value !== null,
+    set: (open: boolean) => {
+        if (!open) {
+            editing.value = null;
+        }
+    },
+});
+
+// Los roles del sistema conectado, para RoleScope.
+function roleOptions(labels: Record<string, string>) {
+    return Object.entries(labels).map(([value, label]) => ({ value, label }));
+}
+
+function openEdit(card: Card, from: ColumnKey) {
+    editForm.clearErrors();
+    editForm.reason = card.reason ?? '';
+    editForm.users = '';
+    editForm.roles = [];
+    editForm.roles_mode = 'all';
+    editForm.run_at = '';
+
+    if (from === 'scheduled' && card.schedule) {
+        editForm.enabled = card.schedule.enabled;
+        editForm.percentage = card.schedule.percentage ?? '';
+        editForm.run_at = localInputValue(new Date(card.schedule.run_at));
+    } else {
+        const value = card.items[0]?.new_value;
+        editForm.enabled = value?.enabled ?? true;
+        editForm.percentage = value?.percentage ?? 100;
+        editForm.roles = [...(value?.roles ?? [])];
+        editForm.roles_mode = editForm.roles.length ? 'only' : 'all';
+        editForm.users = (value?.users ?? []).join('\n');
+    }
+
+    editing.value = { card, from };
+}
+
+function submitEdit() {
+    if (!editing.value) {
+        return;
+    }
+
+    const { card, from } = editing.value;
+    const options = {
+        preserveScroll: true,
+        onSuccess: () => (editing.value = null),
+    };
+
+    if (from === 'scheduled') {
+        editForm
+            .transform((data) => ({
+                run_at: toIso(data.run_at),
+                enabled: data.enabled,
+                percentage:
+                    data.enabled && data.percentage !== ''
+                        ? data.percentage
+                        : null,
+                reason: data.reason,
+            }))
+            .patch(
+                BoardMoveController.updateScheduled.url(
+                    card.ref,
+                    card.group ? { query: { group: 1 } } : undefined,
+                ),
+                options,
+            );
+
+        return;
+    }
+
+    editForm
+        .transform((data) =>
+            card.single
+                ? {
+                      enabled: data.enabled,
+                      percentage: data.percentage === '' ? 0 : data.percentage,
+                      roles: data.roles,
+                      roles_mode: data.roles_mode,
+                      users: data.users,
+                      reason: data.reason,
+                  }
+                : { reason: data.reason },
+        )
+        .patch(BoardMoveController.updateProposal.url(card.ref), options);
+}
+
+const editError = computed(() => {
+    const errors = editForm.errors as Record<string, string | undefined>;
+
+    return Object.entries(errors).find(
+        ([key]) => !['reason', 'run_at', 'roles', 'users'].includes(key),
+    )?.[1];
+});
+
+// ---- "+ Nuevo": crear una propuesta o un cambio programado desde el tablero ----
+type Catalog = {
+    roles: Record<string, string>;
+    environments: {
+        key: string;
+        name: string;
+        propose: boolean;
+        schedule: boolean;
+    }[];
+    features: {
+        key: string;
+        name: string;
+        states: Record<string, FlagValue>;
+    }[];
+};
+
+const creating = ref<'propose' | 'schedule' | null>(null);
+const catalog = ref<Catalog | null>(null);
+const catalogError = ref('');
+const loadingCatalog = ref(false);
+const createForm = useForm({
+    application: '',
+    feature: '',
+    environment: '',
+    enabled: true,
+    percentage: 100 as number | '',
+    roles_mode: 'all' as RoleMode,
+    roles: [] as string[],
+    users: '',
+    run_at: '',
+    reason: '',
+});
+
+const createOpen = computed({
+    get: () => creating.value !== null,
+    set: (open: boolean) => {
+        if (!open) {
+            creating.value = null;
+        }
+    },
+});
+
+function openCreate(mode: 'propose' | 'schedule') {
+    createForm.reset();
+    createForm.clearErrors();
+    catalog.value = null;
+    catalogError.value = '';
+
+    // Si el tablero ya está filtrado por una aplicación, se empieza por ella.
+    const filtered = props.filters.application;
+    if (
+        filtered &&
+        props.create.applications.some((app) => app.key === filtered)
+    ) {
+        createForm.application = filtered;
+    } else if (props.create.applications.length === 1) {
+        createForm.application = props.create.applications[0].key;
+    }
+
+    creating.value = mode;
+    loadCatalog();
+}
+
+async function loadCatalog() {
+    catalog.value = null;
+    catalogError.value = '';
+    createForm.feature = '';
+    createForm.environment = '';
+
+    if (!createForm.application) {
+        return;
+    }
+
+    loadingCatalog.value = true;
+    const result = await jsonRequest<Catalog>(
+        'GET',
+        BoardMoveController.catalog.url({
+            query: { application: createForm.application },
+        }),
+    );
+    loadingCatalog.value = false;
+
+    if (!result.ok) {
+        catalogError.value =
+            'No se pudieron cargar los flags de la aplicación.';
+
+        return;
+    }
+
+    catalog.value = result.data;
+
+    // Si solo hay un ambiente posible, ya queda elegido.
+    if (createEnvironments.value.length === 1) {
+        createForm.environment = createEnvironments.value[0].key;
+    }
+}
+
+// Ambientes donde quien mira puede proponer (o programar) según su rol.
+const createEnvironments = computed(
+    () =>
+        catalog.value?.environments.filter((environment) =>
+            creating.value === 'schedule'
+                ? environment.schedule
+                : environment.propose,
+        ) ?? [],
+);
+
+// Cómo está ahora el flag elegido en el ambiente elegido.
+const createCurrent = computed<FlagValue>(() => {
+    const feature = catalog.value?.features.find(
+        (item) => item.key === createForm.feature,
+    );
+
+    return feature && createForm.environment
+        ? (feature.states[createForm.environment] ?? null)
+        : null;
+});
+
+// Al elegir flag y ambiente se parte de lo que tiene, pero al revés (encender si está apagado).
+watch(createCurrent, (current) => {
+    if (!current) {
+        return;
+    }
+
+    createForm.enabled = !current.enabled;
+    createForm.roles = [...(current.roles ?? [])];
+    createForm.roles_mode = createForm.roles.length ? 'only' : 'all';
+    createForm.users = (current.users ?? []).join('\n');
+
+    if (creating.value === 'schedule') {
+        createForm.percentage = '';
+    } else {
+        createForm.percentage =
+            current.percentage > 0 || current.enabled
+                ? current.percentage
+                : 100;
+    }
+});
+
+const createReady = computed(() =>
+    Boolean(createForm.feature && createForm.environment),
+);
+
+function submitCreate() {
+    if (!creating.value || !createReady.value) {
+        return;
+    }
+
+    const route = {
+        application: createForm.application,
+        feature: createForm.feature,
+        environment: createForm.environment,
+    };
+    const options = {
+        preserveScroll: true,
+        onSuccess: () => (creating.value = null),
+    };
+
+    if (creating.value === 'schedule') {
+        createForm
+            .transform((data) => ({
+                enabled: data.enabled,
+                percentage:
+                    data.enabled && data.percentage !== ''
+                        ? data.percentage
+                        : null,
+                run_at: toIso(data.run_at),
+                until: null,
+                notice_hours: null,
+                reason: data.reason,
+            }))
+            .post(ScheduledChangeController.store.url(route), options);
+
+        return;
+    }
+
+    createForm
+        .transform((data) => ({
+            enabled: data.enabled,
+            percentage: data.percentage === '' ? 0 : data.percentage,
+            roles: data.roles,
+            roles_mode: data.roles_mode,
+            users: data.users,
+            reason: data.reason,
+        }))
+        .post(ChangeRequestController.store.url(route), options);
+}
+
+const createError = computed(() => {
+    const errors = createForm.errors as Record<string, string | undefined>;
+
+    return Object.entries(errors).find(
+        ([key]) => !['reason', 'run_at', 'roles', 'users'].includes(key),
+    )?.[1];
+});
 
 // Clases comunes para los <select> nativos.
 const selectClass =
@@ -407,7 +900,7 @@ const selectClass =
     <div class="flex min-w-0 flex-col gap-6 p-4">
         <Heading
             title="Tablero"
-            description="Por dónde va cada cambio de los flags y quién lo hizo. Arrastra una tarjeta para aprobarla, rechazarla, cancelarla o volver atrás (si tu rol puede), o ábrela para verla en su página."
+            description="Por dónde va cada cambio de los flags y quién lo hizo. Crea propuestas o cambios programados con «+ Nuevo», corrígelos con «Editar» y arrastra las tarjetas a otra columna para moverlas (lo que tu rol permita), o ábrelas para verlas en su página."
         />
 
         <!-- Filtros -->
@@ -541,9 +1034,39 @@ const selectClass =
                             {{ column.hint }}
                         </p>
                     </div>
-                    <Badge variant="secondary">
-                        {{ columns[column.key].total }}
-                    </Badge>
+                    <div class="flex items-center gap-1">
+                        <Button
+                            v-if="
+                                create.applications.length &&
+                                ((column.key === 'proposed' &&
+                                    create.propose) ||
+                                    (column.key === 'scheduled' &&
+                                        create.schedule))
+                            "
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            class="h-7 px-2"
+                            :title="
+                                column.key === 'proposed'
+                                    ? 'Nueva propuesta'
+                                    : 'Nuevo cambio programado'
+                            "
+                            @click="
+                                openCreate(
+                                    column.key === 'proposed'
+                                        ? 'propose'
+                                        : 'schedule',
+                                )
+                            "
+                        >
+                            <Plus class="size-3.5" />
+                            Nuevo
+                        </Button>
+                        <Badge variant="secondary">
+                            {{ columns[column.key].total }}
+                        </Badge>
+                    </div>
                 </header>
 
                 <p
@@ -557,12 +1080,14 @@ const selectClass =
                     v-for="card in columns[column.key].cards"
                     :key="card.id"
                     :href="cardLink(card)"
-                    :draggable="card.actions.length > 0"
-                    :title="card.actions.length ? dragHint(card) : undefined"
+                    :draggable="dragActions(card).length > 0"
+                    :title="
+                        dragActions(card).length ? dragHint(card) : undefined
+                    "
                     class="grid gap-2 rounded-lg border bg-background p-3 text-sm shadow-xs transition hover:border-primary/50"
                     :class="{
                         'cursor-grab active:cursor-grabbing':
-                            card.actions.length,
+                            dragActions(card).length,
                         'opacity-40': dragging?.card.id === card.id,
                     }"
                     @dragstart="startDrag($event, card, column.key)"
@@ -571,7 +1096,7 @@ const selectClass =
                     <div class="flex items-start justify-between gap-2">
                         <span class="flex items-start gap-1 font-medium">
                             <GripVertical
-                                v-if="card.actions.length"
+                                v-if="dragActions(card).length"
                                 class="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
                             />
                             {{ card.title }}
@@ -618,7 +1143,18 @@ const selectClass =
                         <span class="font-medium text-foreground">{{
                             card.user
                         }}</span>
-                        <span>{{ card.time }}</span>
+                        <span class="flex items-center gap-2">
+                            <button
+                                v-if="card.actions.includes('edit')"
+                                type="button"
+                                class="inline-flex items-center gap-1 rounded px-1 text-foreground hover:bg-muted"
+                                @click.prevent.stop="openEdit(card, column.key)"
+                            >
+                                <Pencil class="size-3" />
+                                Editar
+                            </button>
+                            {{ card.time }}
+                        </span>
                     </div>
                 </Link>
 
@@ -679,8 +1215,39 @@ const selectClass =
                     <template v-else-if="pending.action === 'reject'">
                         No se aplica nada; quien la propuso recibe el motivo.
                     </template>
+                    <template v-else-if="pending.action === 'schedule'">
+                        Se aprueba ahora y los cambios se aplican solos en
+                        <strong>{{ pending.card.environment }}</strong> a la
+                        hora que elijas.
+                    </template>
+                    <template v-else-if="pending.action === 'resubmit'">
+                        Se crea una propuesta nueva con los mismos cambios; la
+                        rechazada queda como estaba en el historial.
+                    </template>
+                    <template v-else-if="pending.action === 'run'">
+                        Se aplica{{
+                            pending.card.group ? 'n todos los del grupo' : ''
+                        }}
+                        ahora en
+                        <strong>{{ pending.card.environment }}</strong>, sin
+                        esperar a la hora programada.
+                    </template>
                     <template v-else-if="pending.action === 'revert'">
                         El flag vuelve a como estaba antes de este cambio en
+                        <strong>{{ pending.card.environment }}</strong>.
+                    </template>
+                    <template v-else-if="pending.action === 'redo'">
+                        El flag vuelve a quedar como lo dejó el cambio que se
+                        deshizo, en
+                        <strong>{{ pending.card.environment }}</strong>.
+                    </template>
+                    <template v-else-if="pending.action === 'propose_back'">
+                        Se crea una propuesta para dejar el flag como estaba; la
+                        aprueba quien pueda cambiar
+                        <strong>{{ pending.card.environment }}</strong>.
+                    </template>
+                    <template v-else-if="pending.action === 'schedule_back'">
+                        El flag vuelve a como estaba a la hora que elijas, en
                         <strong>{{ pending.card.environment }}</strong>.
                     </template>
                     <template v-else-if="pending.from === 'proposed'">
@@ -708,7 +1275,7 @@ const selectClass =
                         >
                             <template
                                 v-if="
-                                    pending.action === 'revert' &&
+                                    historyActions.includes(pending.action) &&
                                     pending.card.revert
                                 "
                             >
@@ -748,7 +1315,7 @@ const selectClass =
 
                 <p
                     v-if="
-                        pending.action === 'revert' &&
+                        historyActions.includes(pending.action) &&
                         pending.card.revert?.changed_since
                     "
                     class="rounded-md bg-amber-50 p-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
@@ -757,14 +1324,28 @@ const selectClass =
                 </p>
 
                 <div
-                    v-if="actionTexts[pending.action].field === 'note'"
+                    v-if="actionTexts[pending.action].fields.includes('run_at')"
+                    class="grid gap-2"
+                >
+                    <Label for="b-run-at">Fecha y hora</Label>
+                    <Input
+                        id="b-run-at"
+                        v-model="actionForm.run_at"
+                        type="datetime-local"
+                        :min="minRunAt"
+                        required
+                    />
+                    <InputError :message="actionForm.errors.run_at" />
+                </div>
+                <div
+                    v-if="actionTexts[pending.action].fields.includes('note')"
                     class="grid gap-2"
                 >
                     <Label for="b-note">
                         {{
                             pending.action === 'reject'
                                 ? 'Motivo del rechazo'
-                                : 'Nota (opcional)'
+                                : 'Nota para quien la propuso (opcional)'
                         }}
                     </Label>
                     <Input
@@ -779,7 +1360,7 @@ const selectClass =
                     />
                 </div>
                 <div
-                    v-else-if="actionTexts[pending.action].field === 'reason'"
+                    v-if="actionTexts[pending.action].fields.includes('reason')"
                     class="grid gap-2"
                 >
                     <Label for="b-reason">Motivo</Label>
@@ -787,7 +1368,7 @@ const selectClass =
                         id="b-reason"
                         v-model="actionForm.reason"
                         required
-                        placeholder="Por qué se vuelve atrás"
+                        :placeholder="reasonPlaceholders[pending.action]"
                     />
                 </div>
                 <InputError :message="actionError" />
@@ -803,13 +1384,361 @@ const selectClass =
                     <Button
                         type="submit"
                         :variant="
-                            pending.action === 'approve'
-                                ? 'default'
-                                : 'destructive'
+                            actionTexts[pending.action].danger
+                                ? 'destructive'
+                                : 'default'
                         "
                         :disabled="actionForm.processing"
                     >
                         {{ actionTexts[pending.action].button }}
+                    </Button>
+                </DialogFooter>
+            </form>
+        </DialogContent>
+    </Dialog>
+
+    <!-- Editar: propuesta pendiente (valor y motivo) o cambio programado (fecha, valor y motivo) -->
+    <Dialog v-model:open="editOpen">
+        <DialogContent v-if="editing" class="max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+                <DialogTitle>Editar: {{ editing.card.title }}</DialogTitle>
+                <DialogDescription>
+                    <template v-if="editing.from === 'scheduled'">
+                        Cambia cuándo y cómo se aplica en
+                        <strong>{{ editing.card.environment }}</strong>{{
+                            editing.card.group
+                                ? ' (todos los cambios del grupo)'
+                                : ''
+                        }}.
+                    </template>
+                    <template v-else-if="editing.card.single">
+                        La propuesta sigue pendiente con el valor nuevo; quien
+                        aprueba verá lo que cambiaste.
+                    </template>
+                    <template v-else>
+                        Es una propuesta de varios flags: aquí solo se cambia el
+                        motivo. Para cambiar los valores, retírala y crea otra.
+                    </template>
+                </DialogDescription>
+            </DialogHeader>
+
+            <form class="grid gap-4" @submit.prevent="submitEdit">
+                <div v-if="editing.from === 'scheduled'" class="grid gap-2">
+                    <Label for="e-run-at">Fecha y hora</Label>
+                    <Input
+                        id="e-run-at"
+                        v-model="editForm.run_at"
+                        type="datetime-local"
+                        :min="minRunAt"
+                        required
+                    />
+                    <InputError :message="editForm.errors.run_at" />
+                </div>
+
+                <template
+                    v-if="editing.from === 'scheduled' || editing.card.single"
+                >
+                    <div class="grid gap-2">
+                        <Label for="e-enabled">Acción</Label>
+                        <select
+                            id="e-enabled"
+                            v-model="editForm.enabled"
+                            :class="selectClass"
+                        >
+                            <option :value="true">Encender</option>
+                            <option :value="false">Apagar</option>
+                        </select>
+                    </div>
+                    <div v-if="editForm.enabled" class="grid gap-2">
+                        <Label for="e-percentage">Porcentaje</Label>
+                        <Input
+                            id="e-percentage"
+                            v-model.number="editForm.percentage"
+                            type="number"
+                            :min="editing.from === 'scheduled' ? 1 : 0"
+                            max="100"
+                            :placeholder="
+                                editing.from === 'scheduled'
+                                    ? 'Vacío = el que tenga'
+                                    : undefined
+                            "
+                        />
+                    </div>
+                    <template v-if="editing.from === 'proposed'">
+                        <RoleScope
+                            v-if="roleOptions(editing.card.role_labels).length"
+                            v-model:mode="editForm.roles_mode"
+                            v-model:roles="editForm.roles"
+                            :client-roles="
+                                roleOptions(editing.card.role_labels)
+                            "
+                            :app-name="editing.card.title"
+                            id-prefix="board-edit"
+                            :error="editForm.errors.roles"
+                        />
+                        <div class="grid gap-2">
+                            <Label for="e-users">
+                                Usuarios concretos (opcional)
+                            </Label>
+                            <textarea
+                                id="e-users"
+                                v-model="editForm.users"
+                                rows="2"
+                                class="rounded-md border bg-transparent px-2 py-1 text-sm shadow-xs dark:bg-input/30"
+                                placeholder="Uno por línea o separados por comas"
+                            />
+                            <InputError :message="editForm.errors.users" />
+                        </div>
+                    </template>
+                </template>
+
+                <div class="grid gap-2">
+                    <Label for="e-reason">Motivo</Label>
+                    <Input id="e-reason" v-model="editForm.reason" required />
+                    <InputError :message="editForm.errors.reason" />
+                </div>
+                <InputError :message="editError" />
+
+                <DialogFooter>
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        @click="editing = null"
+                    >
+                        Cancelar
+                    </Button>
+                    <Button type="submit" :disabled="editForm.processing">
+                        Guardar
+                    </Button>
+                </DialogFooter>
+            </form>
+        </DialogContent>
+    </Dialog>
+
+    <!-- + Nuevo: propuesta (Propuesto) o cambio programado (Programado) -->
+    <Dialog v-model:open="createOpen">
+        <DialogContent v-if="creating" class="max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+                <DialogTitle>
+                    {{
+                        creating === 'propose'
+                            ? 'Nueva propuesta'
+                            : 'Nuevo cambio programado'
+                    }}
+                </DialogTitle>
+                <DialogDescription>
+                    <template v-if="creating === 'propose'">
+                        Queda en Propuesto hasta que alguien con permiso la
+                        apruebe o la rechace.
+                    </template>
+                    <template v-else>
+                        Queda en Programado y se aplica solo a la hora que
+                        elijas.
+                    </template>
+                </DialogDescription>
+            </DialogHeader>
+
+            <form class="grid gap-4" @submit.prevent="submitCreate">
+                <div class="grid gap-2">
+                    <Label for="c-app">Aplicación</Label>
+                    <select
+                        id="c-app"
+                        v-model="createForm.application"
+                        :class="selectClass"
+                        required
+                        @change="loadCatalog"
+                    >
+                        <option value="" disabled>Elige una</option>
+                        <option
+                            v-for="a in create.applications"
+                            :key="a.key"
+                            :value="a.key"
+                        >
+                            {{ a.name }}
+                        </option>
+                    </select>
+                </div>
+
+                <p v-if="loadingCatalog" class="text-xs text-muted-foreground">
+                    Cargando flags…
+                </p>
+                <InputError :message="catalogError" />
+
+                <template v-if="catalog">
+                    <p
+                        v-if="!catalog.features.length"
+                        class="text-xs text-muted-foreground"
+                    >
+                        Esta aplicación no tiene flags activos.
+                    </p>
+                    <p
+                        v-else-if="!createEnvironments.length"
+                        class="text-xs text-muted-foreground"
+                    >
+                        Tu rol no puede
+                        {{ creating === 'propose' ? 'proponer' : 'programar' }}
+                        cambios en ningún ambiente.
+                    </p>
+                    <template v-else>
+                        <div class="grid gap-3 sm:grid-cols-2">
+                            <div class="grid gap-2">
+                                <Label for="c-feature">Flag</Label>
+                                <select
+                                    id="c-feature"
+                                    v-model="createForm.feature"
+                                    :class="selectClass"
+                                    required
+                                >
+                                    <option value="" disabled>Elige uno</option>
+                                    <option
+                                        v-for="f in catalog.features"
+                                        :key="f.key"
+                                        :value="f.key"
+                                    >
+                                        {{ f.name }}
+                                    </option>
+                                </select>
+                            </div>
+                            <div class="grid gap-2">
+                                <Label for="c-env">Ambiente</Label>
+                                <select
+                                    id="c-env"
+                                    v-model="createForm.environment"
+                                    :class="selectClass"
+                                    required
+                                >
+                                    <option value="" disabled>Elige uno</option>
+                                    <option
+                                        v-for="e in createEnvironments"
+                                        :key="e.key"
+                                        :value="e.key"
+                                    >
+                                        {{ e.name }}
+                                    </option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <template v-if="createReady">
+                            <p class="rounded-md border p-2 text-xs">
+                                Ahora:
+                                <strong>{{
+                                    formatValue(createCurrent, catalog.roles)
+                                }}</strong>
+                            </p>
+
+                            <div
+                                v-if="creating === 'schedule'"
+                                class="grid gap-2"
+                            >
+                                <Label for="c-run-at">Fecha y hora</Label>
+                                <Input
+                                    id="c-run-at"
+                                    v-model="createForm.run_at"
+                                    type="datetime-local"
+                                    :min="minRunAt"
+                                    required
+                                />
+                                <InputError
+                                    :message="createForm.errors.run_at"
+                                />
+                            </div>
+
+                            <div class="grid gap-3 sm:grid-cols-2">
+                                <div class="grid gap-2">
+                                    <Label for="c-enabled">Acción</Label>
+                                    <select
+                                        id="c-enabled"
+                                        v-model="createForm.enabled"
+                                        :class="selectClass"
+                                    >
+                                        <option :value="true">Encender</option>
+                                        <option :value="false">Apagar</option>
+                                    </select>
+                                </div>
+                                <div
+                                    v-if="createForm.enabled"
+                                    class="grid gap-2"
+                                >
+                                    <Label for="c-percentage">Porcentaje</Label>
+                                    <Input
+                                        id="c-percentage"
+                                        v-model.number="createForm.percentage"
+                                        type="number"
+                                        :min="creating === 'schedule' ? 1 : 0"
+                                        max="100"
+                                        :placeholder="
+                                            creating === 'schedule'
+                                                ? 'Vacío = el que tenga'
+                                                : undefined
+                                        "
+                                    />
+                                </div>
+                            </div>
+
+                            <template v-if="creating === 'propose'">
+                                <RoleScope
+                                    v-if="roleOptions(catalog.roles).length"
+                                    v-model:mode="createForm.roles_mode"
+                                    v-model:roles="createForm.roles"
+                                    :client-roles="roleOptions(catalog.roles)"
+                                    :app-name="
+                                        create.applications.find(
+                                            (a) =>
+                                                a.key ===
+                                                createForm.application,
+                                        )?.name ?? ''
+                                    "
+                                    id-prefix="board-create"
+                                    :error="createForm.errors.roles"
+                                />
+                                <div class="grid gap-2">
+                                    <Label for="c-users">
+                                        Usuarios concretos (opcional)
+                                    </Label>
+                                    <textarea
+                                        id="c-users"
+                                        v-model="createForm.users"
+                                        rows="2"
+                                        class="rounded-md border bg-transparent px-2 py-1 text-sm shadow-xs dark:bg-input/30"
+                                        placeholder="Uno por línea o separados por comas"
+                                    />
+                                    <InputError
+                                        :message="createForm.errors.users"
+                                    />
+                                </div>
+                            </template>
+
+                            <div class="grid gap-2">
+                                <Label for="c-reason">Motivo</Label>
+                                <Input
+                                    id="c-reason"
+                                    v-model="createForm.reason"
+                                    required
+                                    placeholder="Por qué se hace este cambio"
+                                />
+                                <InputError
+                                    :message="createForm.errors.reason"
+                                />
+                            </div>
+                        </template>
+                    </template>
+                </template>
+                <InputError :message="createError" />
+
+                <DialogFooter>
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        @click="creating = null"
+                    >
+                        Cancelar
+                    </Button>
+                    <Button
+                        type="submit"
+                        :disabled="!createReady || createForm.processing"
+                    >
+                        {{ creating === 'propose' ? 'Proponer' : 'Programar' }}
                     </Button>
                 </DialogFooter>
             </form>

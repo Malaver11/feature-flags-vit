@@ -69,6 +69,16 @@ const props = defineProps<{
     canCreate: boolean; // Admin o Developer
     environments: { key: string; name: string }[]; // los que puede elegir al crear
     portalUrl: string;
+    // Solo para el Admin: las eliminadas y hasta cuándo salen en los filtros.
+    deleted: {
+        days: number;
+        applications: {
+            name: string;
+            deleted_at: string;
+            visible_until: string;
+            visible: boolean;
+        }[];
+    } | null;
 }>();
 
 defineOptions({
@@ -92,6 +102,18 @@ function create() {
     form.post(ApplicationController.store.url(), {
         preserveScroll: true,
         onSuccess: () => (creating.value = false),
+    });
+}
+
+// ---------------- Aplicaciones eliminadas en los filtros (Admin) ----------------
+
+const deletedForm = useForm({
+    deleted_visible_days: props.deleted?.days ?? 90,
+});
+
+function saveDeletedDays() {
+    deletedForm.patch(ApplicationController.updateSettings.url(), {
+        preserveScroll: true,
     });
 }
 
@@ -490,6 +512,66 @@ function issueToken(app: Application, token: AppToken) {
                 </tbody>
             </table>
         </div>
+
+        <section v-if="deleted" class="rounded-xl border p-4">
+            <Heading
+                variant="small"
+                title="Aplicaciones eliminadas en los filtros"
+                description="Una aplicación eliminada sigue en los filtros del Tablero, el Historial y Problemas durante estos días. Después deja de ofrecerse, pero su historial se conserva siempre."
+            />
+            <form
+                class="mt-3 flex flex-wrap items-end gap-3"
+                @submit.prevent="saveDeletedDays"
+            >
+                <div class="grid gap-1">
+                    <Label for="deleted-visible-days">Días</Label>
+                    <Input
+                        id="deleted-visible-days"
+                        v-model.number="deletedForm.deleted_visible_days"
+                        type="number"
+                        min="0"
+                        max="3650"
+                        class="w-28"
+                    />
+                </div>
+                <Button
+                    type="submit"
+                    variant="outline"
+                    :disabled="deletedForm.processing"
+                >
+                    Guardar
+                </Button>
+                <p class="text-xs text-muted-foreground">
+                    0 = no mostrarlas nunca.
+                </p>
+            </form>
+            <InputError
+                class="mt-1"
+                :message="deletedForm.errors.deleted_visible_days"
+            />
+            <ul
+                v-if="deleted.applications.length"
+                class="mt-3 space-y-1 text-sm"
+            >
+                <li
+                    v-for="app in deleted.applications"
+                    :key="app.name + app.deleted_at"
+                >
+                    <strong>{{ app.name }}</strong>
+                    <span class="text-muted-foreground">
+                        · eliminada el {{ app.deleted_at }} ·
+                        {{
+                            app.visible
+                                ? `se ve en los filtros hasta el ${app.visible_until}`
+                                : 'ya no sale en los filtros'
+                        }}
+                    </span>
+                </li>
+            </ul>
+            <p v-else class="mt-3 text-sm text-muted-foreground">
+                No hay aplicaciones eliminadas.
+            </p>
+        </section>
 
         <section class="rounded-xl border p-4">
             <Heading

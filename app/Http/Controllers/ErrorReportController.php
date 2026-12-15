@@ -66,7 +66,7 @@ class ErrorReportController extends Controller
             // false = solo ve los problemas que reportó (Release Manager y Viewer).
             'seesAll' => $user->can('viewAll', ErrorReport::class),
             'options' => [
-                'applications' => Application::withTrashed()->orderBy('name')->get()
+                'applications' => Application::forFilters()
                     ->map(fn (Application $app) => ['key' => $app->key, 'name' => $app->displayName()])
                     ->values(),
                 'environments' => Environment::orderBy('sort_order')->get(['key', 'name']),

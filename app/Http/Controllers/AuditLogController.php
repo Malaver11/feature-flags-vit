@@ -107,13 +107,15 @@ class AuditLogController extends Controller
             'filters' => (object) $filters, // (object) para que llegue como {} y no [] si está vacío
             // Opciones para los <select> de filtros
             'options' => [
-                // Con las eliminadas: su historial se conserva.
-                'applications' => Application::withTrashed()->orderBy('name')->get()
+                // Con las eliminadas hace poco: su historial se conserva (ver Application::forFilters()).
+                'applications' => Application::forFilters()
                     ->map(fn (Application $app) => ['key' => $app->key, 'name' => $app->displayName()])
                     ->values(),
                 'users' => User::orderBy('name')->get(['id', 'name']),
                 // Con los eliminados: su historial también se conserva.
-                'features' => Feature::withTrashed()->with('application:id,key,name,deleted_at')->orderBy('name')->get()
+                'features' => Feature::withTrashed()->with('application:id,key,name,deleted_at')
+                    ->whereHas('application', fn ($app) => $app->visibleInFilters())
+                    ->orderBy('name')->get()
                     ->map(fn (Feature $f) => [
                         'id' => $f->id,
                         'name' => "{$f->application->displayName()} · {$f->displayName()}",
