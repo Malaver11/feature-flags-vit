@@ -690,7 +690,7 @@ function issueToken(app: Application, token: AppToken) {
             <Heading
                 variant="small"
                 title="Cómo se conecta un sistema"
-                description="Funciona con cualquier proyecto Laravel 12 o 13 (PHP 8.3+), sin cambiar su código."
+                description="Funciona con cualquier proyecto Laravel 9 a 13 (PHP 8.0.2+), sin cambiar su código."
             />
             <ol class="mt-3 list-decimal space-y-1 pl-5 text-sm">
                 <li>

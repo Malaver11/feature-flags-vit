@@ -1,7 +1,7 @@
 # Conectar "{!! $application->name !!}" al portal de feature flags (PHP sin framework)
 
 Este zip trae un solo archivo, `flags.php`, con la dirección del portal ({!! $url !!}) y el token
-ya puestos. Funciona con cualquier sistema PHP 8.3 o superior, sin Composer ni framework.
+ya puestos. Funciona con cualquier sistema PHP 7.1 o superior, sin Composer ni framework.
 
 **Este token es de {!! $environment->name !!} ({!! $environment->key !!})**: solo sirve para leer los flags
 de ese ambiente. Para instalar el sistema en otro servidor (pruebas, producción) hay que generar en el

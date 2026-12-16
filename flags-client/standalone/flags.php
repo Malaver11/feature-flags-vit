@@ -34,7 +34,7 @@
  *
  * Comprobar la conexión desde la terminal:   php flags.php
  *
- * Requiere PHP 8.3 o superior. En un PHP más antiguo no se conecta: todo usa sus
+ * Requiere PHP 7.1 o superior. En un PHP más antiguo no se conecta: todo usa sus
  * valores por defecto y el sistema funciona igual que antes.
  */
 
@@ -398,7 +398,7 @@ namespace FlagsPortal {
         {
             $modules = self::modulesFor($script);
 
-            return $modules ? array_key_last($modules) : null;
+            return $modules ? key(array_slice($modules, -1, 1, true)) : null;
         }
 
         /**
@@ -951,8 +951,11 @@ HTML;
             foreach ($holders as $object) {
                 foreach ((new \ReflectionObject($object))->getProperties() as $property) {
                     if (! $property->isStatic()) {
-                        $property->setAccessible(true);
-                        if ($property->isInitialized($object) && $isConnection($value = $property->getValue($object))) {
+                        if (PHP_VERSION_ID < 80100) { // desde 8.1 no hace falta (y en 8.5 avisa de que está obsoleto)
+                            $property->setAccessible(true);
+                        }
+                        // isInitialized() es de PHP 7.4: antes no hay propiedades con tipo sin iniciar.
+                        if ((! method_exists($property, 'isInitialized') || $property->isInitialized($object)) && $isConnection($value = $property->getValue($object))) {
                             return $value;
                         }
                     }
@@ -966,8 +969,10 @@ HTML;
                     continue;
                 }
                 foreach ($reflection->getProperties(\ReflectionProperty::IS_STATIC) as $property) {
-                    $property->setAccessible(true);
-                    if ($property->isInitialized() && $isConnection($value = $property->getValue())) {
+                    if (PHP_VERSION_ID < 80100) { // desde 8.1 no hace falta (y en 8.5 avisa de que está obsoleto)
+                        $property->setAccessible(true);
+                    }
+                    if ((! method_exists($property, 'isInitialized') || $property->isInitialized()) && $isConnection($value = $property->getValue())) {
                         return $value;
                     }
                 }
@@ -1141,11 +1146,11 @@ HTML;
         }
 
         /**
-         * ¿Puede conectarse? Hace falta la dirección, el token y PHP 8.3 o superior.
+         * ¿Puede conectarse? Hace falta la dirección, el token y PHP 7.1 o superior.
          */
         public static function active(): bool
         {
-            return PHP_VERSION_ID >= 80300 && self::configured();
+            return PHP_VERSION_ID >= 70100 && self::configured();
         }
 
         public static function configured(): bool
@@ -1167,8 +1172,8 @@ HTML;
             echo 'Portal:   '.CONFIG['url']."\n";
             echo 'Ambiente: '.CONFIG['environment']."\n";
 
-            if (PHP_VERSION_ID < 80300) {
-                echo 'PHP '.PHP_VERSION." es muy antiguo: hace falta PHP 8.3 o superior.\n";
+            if (PHP_VERSION_ID < 70100) {
+                echo 'PHP '.PHP_VERSION." es muy antiguo: hace falta PHP 7.1 o superior.\n";
 
                 return 1;
             }
@@ -1521,7 +1526,7 @@ HTML;
             }
 
             arsort($roleKeys);
-            $key = $roleKeys ? (string) array_key_first($roleKeys) : null;
+            $key = $roleKeys ? (string) key(array_slice($roleKeys, 0, 1, true)) : null;
 
             // Los números son ids de la tabla de roles: su nombre del volcado .sql.
             foreach ($found as $value => $role) {
@@ -1549,7 +1554,7 @@ HTML;
             $result = ['ok' => false, 'error' => null, 'status' => null, 'user' => $user, 'role' => $role, 'flags' => [], 'notices' => []];
 
             if (! self::active()) {
-                return array_merge($result, ['error' => 'Sin conexión: falta el token o PHP es anterior a 8.3.']);
+                return array_merge($result, ['error' => 'Sin conexión: falta el token o PHP es anterior a 7.1.']);
             }
 
             if ($role !== null) {
@@ -1628,7 +1633,11 @@ HTML;
                     'timeout' => (int) CONFIG['timeout'],
                     'ignore_errors' => true,
                 ]]));
-                $code = isset($http_response_header[0]) && preg_match('#\s(\d{3})\s#', $http_response_header[0].' ', $m) ? (int) $m[1] : 0;
+                // PHP 8.4+ da las cabeceras con una función; antes, en $http_response_header
+                // (leída por nombre: escrita tal cual, PHP 8.5 avisa de que está obsoleta).
+                $responseHeaders = function_exists('http_get_last_response_headers')
+                    ? (array) http_get_last_response_headers() : (array) (get_defined_vars()['http_response_header'] ?? []);
+                $code = isset($responseHeaders[0]) && preg_match('#\s(\d{3})\s#', $responseHeaders[0].' ', $m) ? (int) $m[1] : 0;
             }
 
             if ($content === false || $code === 0) {
@@ -1688,7 +1697,7 @@ HTML;
                 }
                 $functions = [];
                 foreach ($controller['methods'] as $method) {
-                    $functions[array_key_last(self::controllerModules($controller, $method))][] = "{$controller['class']}::{$method}";
+                    $functions[key(array_slice(self::controllerModules($controller, $method), -1, 1, true))][] = "{$controller['class']}::{$method}";
                 }
                 foreach ($functions as $key => $names) {
                     if ($key !== $controllerKey) {
@@ -2839,7 +2848,7 @@ HTML;
             $keys = CONFIG['email'] !== null ? [CONFIG['email']] : ['email', 'correo', 'mail', 'user_email', 'usuario_email'];
 
             foreach ($keys as $key) {
-                if (isset($session[$key]) && is_string($session[$key]) && str_contains($session[$key], '@')) {
+                if (isset($session[$key]) && is_string($session[$key]) && strpos($session[$key], '@') !== false) {
                     return substr($session[$key], 0, 255);
                 }
             }
@@ -3177,7 +3186,9 @@ HTML;
                 return $html !== '' ? $html : $mark($m[0]);
             }, $source) ?? $source;
 
-            $source = preg_replace_callback('/\{!!.*?!!\}|\{\{.*?\}\}/s', fn (array $m) => $mark($m[0]), $source) ?? $source;
+            $source = preg_replace_callback('/\{!!.*?!!\}|\{\{.*?\}\}/s', function (array $m) use ($mark) {
+                return $mark($m[0]);
+            }, $source) ?? $source;
 
             // Directivas de Blade, con sus paréntesis: @if(...), @class([...]), @endif...
             return preg_replace('/(?<![\w@.])@[a-zA-Z]+(\s*\((?:[^()]++|(?1))*\))?/', '', $source) ?? $source;
@@ -3200,16 +3211,18 @@ HTML;
             $attributes = '((?:\s+[^\s=>\/]+(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?)*)';
 
             // :href="route('x')" -> href="{{ route('x') }}"
-            $source = preg_replace_callback('/<x-[\w.:-]+'.$attributes.'\s*\/?>/s', fn (array $m) => preg_replace(
-                '/(\s):href\s*=\s*("([^"]*)"|\'([^\']*)\')/',
-                '$1href="{{ $3$4 }}"',
-                $m[0],
-            ) ?? $m[0], $source) ?? $source;
+            $source = preg_replace_callback('/<x-[\w.:-]+'.$attributes.'\s*\/?>/s', function (array $m) {
+                return preg_replace(
+                    '/(\s):href\s*=\s*("([^"]*)"|\'([^\']*)\')/',
+                    '$1href="{{ $3$4 }}"',
+                    $m[0]
+                ) ?? $m[0];
+            }, $source) ?? $source;
 
             // Componentes con href: son enlaces.
             $links = [];
             $source = preg_replace_callback('/<x-([\w.:-]+)'.$attributes.'\s*>/s', function (array $m) use (&$links) {
-                if (str_starts_with($m[1], 'slot') || ! preg_match('/\shref\s*=/', $m[2])) {
+                if (strpos($m[1], 'slot') === 0 || ! preg_match('/\shref\s*=/', $m[2])) {
                     return $m[0];
                 }
                 $links[$m[1]] = true;
@@ -3224,7 +3237,7 @@ HTML;
             $stack = [];
 
             return preg_replace_callback('/<x-slot(?::([\w-]+))?'.$attributes.'\s*>|<\/x-slot(?::[\w-]+)?\s*>/', function (array $m) use (&$stack) {
-                if (str_starts_with($m[0], '</')) {
+                if (strpos($m[0], '</') === 0) {
                     return '</'.(array_pop($stack) ?? 'span').'>';
                 }
                 $name = $m[1] ?? '';
@@ -3257,7 +3270,7 @@ HTML;
                 }
                 if (preg_match('/(?:\b__|\btrans|\blang|\b_e|\bgettext|\b_)\(\s*[\'"]([^\'"]+)[\'"]/', $code, $t)) {
                     // 'menu.ventas' -> "ventas"
-                    return str_contains($t[1], ' ') ? $t[1] : ucfirst(str_replace(['_', '-'], ' ', (string) substr((string) strrchr('.'.$t[1], '.'), 1)));
+                    return strpos($t[1], ' ') !== false ? $t[1] : ucfirst(str_replace(['_', '-'], ' ', (string) substr((string) strrchr('.'.$t[1], '.'), 1)));
                 }
 
                 return ' ';
@@ -3469,7 +3482,9 @@ HTML;
 
             $first = $links[0]['labels'][0] ?? null;
             if ($first !== null && count($links) >= 3
-                && array_filter($links, fn (array $link) => count($link['labels']) < 2 || $link['labels'][0] !== $first) === []) {
+                && array_filter($links, function (array $link) use ($first) {
+                    return count($link['labels']) < 2 || $link['labels'][0] !== $first;
+                }) === []) {
                 foreach ($links as $i => $link) {
                     array_shift($links[$i]['labels']);
                 }
