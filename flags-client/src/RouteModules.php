@@ -147,10 +147,10 @@ class RouteModules
     /** Opciones del menú por URI (ver menuPlaces()). */
     private ?array $menuPlaces = null;
 
-    public function __construct(private readonly Router $router, array $config)
+    public function __construct(private Router $router, array $config)
     {
         // Valores que falten si el sistema publicó su config/flags.php con un "modules" parcial.
-        $this->config = [
+        $this->config = array_merge([
             'enabled' => true,
             'prefix' => 'modulo-',
             'group_prefixes' => self::GROUP_PREFIXES,
@@ -160,8 +160,7 @@ class RouteModules
             'menu' => true,
             'menu_views' => null,
             'majority' => true,
-            ...$config,
-        ];
+        ], $config);
     }
 
     public function enabled(): bool

@@ -1,6 +1,6 @@
 # Conectar "{!! $application->name !!}" al portal de feature flags
 
-Este zip trae todo lo necesario. Funciona con Laravel 11, 12 o 13 (PHP 8.2+) y no hay que cambiar el
+Este zip trae todo lo necesario. Funciona con Laravel 9, 10, 11, 12 o 13 (PHP 8.0.2+) y no hay que cambiar el
 código del sistema.
 
 ## Forma rápida: el instalador
@@ -15,8 +15,8 @@ En Windows igual, con la ruta de Windows: `php C:\Users\yo\Descargas\conexion\in
 
 El instalador comprueba que el sistema es compatible, copia el paquete, añade la configuración al `.env`
 sin borrar nada (deja una copia en `.env.antes-de-flags`), lo instala con Composer, muestra la conexión y
-los módulos detectados y, al final, busca los roles de los usuarios y los envía al portal (si duda dónde
-están, pregunta; si el sistema no tiene roles, elige "Salir sin cambiar nada"). Si algo falla, se para y dice qué hacer. Se puede volver a ejecutar sin problema
+los módulos detectados y, al final, busca los roles de los usuarios y los envía al portal solo (únicamente si no los
+reconoce pregunta dónde están; si el sistema no tiene roles, elige "Salir sin cambiar nada"). Si algo falla, se para y dice qué hacer. Se puede volver a ejecutar sin problema
 (por ejemplo, con un zip nuevo).
 
 Si prefieres hacerlo a mano, son los pasos 1 a 3.

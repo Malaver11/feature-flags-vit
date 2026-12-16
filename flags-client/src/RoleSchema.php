@@ -370,7 +370,7 @@ class RoleSchema
         foreach ($relevant as $table) {
             $columns[$table] = $this->columns($db, $table);
         }
-        $foreign = [...$foreign, ...$this->guessedKeys($tables, $columns, $foreign, $db, $users)];
+        $foreign = array_merge($foreign, $this->guessedKeys($tables, $columns, $foreign, $db, $users));
 
         $found = [];
         $userKey = $user->getKeyName();
@@ -512,7 +512,11 @@ class RoleSchema
             'mysql', 'mariadb' => array_column($db->select(
                 "select table_name as name from information_schema.tables where table_schema = database() and table_type = 'BASE TABLE'"
             ), 'name'),
-            default => array_map(fn ($table) => (string) $table['name'], $db->getSchemaBuilder()->getTables()),
+            'sqlite' => array_column($db->select("select name from sqlite_master where type = 'table' and name not like 'sqlite_%'"), 'name'),
+            'sqlsrv' => array_column($db->select('select name from sys.tables'), 'name'),
+            // Laravel 9 y 10 no tienen getTables(): con otra base no se busca tabla por tabla.
+            default => method_exists($db->getSchemaBuilder(), 'getTables')
+                ? array_map(fn ($table) => (string) $table['name'], $db->getSchemaBuilder()->getTables()) : [],
         };
 
         // Con DB_PREFIX, Laravel trabaja con los nombres sin él: solo cuentan las tablas que lo llevan.
@@ -535,12 +539,60 @@ class RoleSchema
         return $prefix !== '' && str_starts_with($table, $prefix) ? substr($table, strlen($prefix)) : $table;
     }
 
+    /**
+     * Columnas de una tabla con su tipo, como getColumns() de Laravel 11+. En Laravel 9 y
+     * 10 (no lo tienen, o no en todas sus versiones) se leen con SQL de cada base.
+     *
+     * @return list<array{name: string, type: string, type_name: string}>
+     */
+    public static function columnsOf(Connection $db, string $table): array
+    {
+        $schema = $db->getSchemaBuilder();
+        if (method_exists($schema, 'getColumns')) {
+            return array_map(fn ($column) => [
+                'name' => (string) $column['name'],
+                'type' => (string) ($column['type'] ?? $column['type_name'] ?? ''),
+                'type_name' => (string) ($column['type_name'] ?? $column['type'] ?? ''),
+            ], $schema->getColumns($table));
+        }
+
+        $full = $db->getTablePrefix().$table;
+        $rows = match ($db->getDriverName()) {
+            'pgsql' => $db->select(
+                'select column_name as name, data_type as type, udt_name as type_name from information_schema.columns '
+                .'where table_name = ? and table_schema = any(current_schemas(false)) order by ordinal_position',
+                [$full],
+            ),
+            'mysql', 'mariadb' => $db->select(
+                'select column_name as name, column_type as type, data_type as type_name from information_schema.columns '
+                .'where table_name = ? and table_schema = database() order by ordinal_position',
+                [$full],
+            ),
+            'sqlite' => array_map(
+                fn ($row) => (object) ['name' => $row->name, 'type' => $row->type, 'type_name' => strtolower(preg_replace('/\\W.*$/', '', (string) $row->type))],
+                $db->select('pragma table_info('.$db->getQueryGrammar()->wrapTable($table).')'),
+            ),
+            'sqlsrv' => $db->select(
+                'select column_name as name, data_type as type, data_type as type_name from information_schema.columns '
+                .'where table_name = ? order by ordinal_position',
+                [$full],
+            ),
+            default => [],
+        };
+
+        return array_map(fn ($row) => [
+            'name' => (string) $row->name,
+            'type' => strtolower((string) $row->type),
+            'type_name' => strtolower((string) $row->type_name),
+        ], $rows);
+    }
+
     /** @return array<string, string> [columna => tipo] */
     private function columns(Connection $db, string $table): array
     {
         return $this->memo["columns:{$table}"] ??= (function () use ($db, $table): array {
             try {
-                return collect($db->getSchemaBuilder()->getColumns($table))
+                return collect(self::columnsOf($db, $table))
                     ->mapWithKeys(fn ($column) => [(string) $column['name'] => strtolower((string) ($column['type'] ?? $column['type_name'] ?? ''))])->all();
             } catch (Throwable) {
                 return [];
@@ -585,6 +637,16 @@ class RoleSchema
             $rows = [];
             foreach ($relevant as $table) {
                 try {
+                    if ($db->getDriverName() === 'sqlite' && ! method_exists($db->getSchemaBuilder(), 'getForeignKeys')) {
+                        foreach ($db->select('pragma foreign_key_list('.$db->getQueryGrammar()->wrapTable($table).')') as $fk) {
+                            $rows[] = ['table' => $table, 'column' => $fk->from, 'foreign_table' => $fk->table, 'foreign_column' => $fk->to ?? 'id'];
+                        }
+
+                        continue;
+                    }
+                    if (! method_exists($db->getSchemaBuilder(), 'getForeignKeys')) {
+                        break;
+                    }
                     foreach ($db->getSchemaBuilder()->getForeignKeys($table) as $fk) {
                         if (count($fk['columns']) === 1) {
                             $rows[] = ['table' => $table, 'column' => $fk['columns'][0],

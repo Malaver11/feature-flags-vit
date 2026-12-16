@@ -16,7 +16,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class EnsureFlagEnabled
 {
-    public function __construct(private readonly FlagsClient $flags) {}
+    public function __construct(private FlagsClient $flags) {}
 
     public function handle(Request $request, Closure $next, string $flag, ?string $default = null): Response
     {

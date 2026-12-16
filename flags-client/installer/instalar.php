@@ -13,7 +13,7 @@
  *     php /ruta/del/zip/instalar.php /ruta/del/sistema
  *
  * Qué hace, en orden (si algo falla, se para y dice qué hacer):
- *   1. Comprueba que es un proyecto Laravel 11, 12 o 13 con PHP 8.2 o más.
+ *   1. Comprueba que es un proyecto Laravel 9 a 13 con PHP 8.0.2 o más.
  *   2. Copia el paquete a packages/flags-client (si ya estaba, lo reemplaza).
  *   3. Añade las líneas de flags.env al .env sin borrar nada (guarda una copia del .env).
  *   4. Lo instala con Composer.
@@ -121,8 +121,8 @@ linea('Sistema: '.($target !== '' ? $target : '(no existe la carpeta indicada)')
 // ---------------------------------------------------------------- 1. Comprobaciones
 paso(1, 'Comprobando el sistema');
 
-if (PHP_VERSION_ID < 80200) {
-    fallo('PHP '.PHP_VERSION.' es muy antiguo: el paquete necesita PHP 8.2 o más.');
+if (PHP_VERSION_ID < 80002) {
+    fallo('PHP '.PHP_VERSION.' es muy antiguo: el paquete necesita PHP 8.0.2 o más (lo mínimo de Laravel 9).');
 }
 if (! is_dir($zip.DIRECTORY_SEPARATOR.'flags-client') || ! is_file($zip.DIRECTORY_SEPARATOR.'flags.env')) {
     fallo('Falta flags-client/ o flags.env junto a instalar.php. Descomprime el zip completo y ejecuta el instalador desde ahí.');
@@ -147,8 +147,8 @@ if ($version === null) {
         .'Ejecuta antes "composer install" en el sistema.');
 }
 $mayor = (int) $version;
-if ($mayor < 11) {
-    fallo("El sistema usa Laravel {$version} y el paquete funciona con Laravel 11, 12 o 13. "
+if ($mayor < 9) {
+    fallo("El sistema usa Laravel {$version} y el paquete funciona con Laravel 9 a 13. "
         .'Para versiones anteriores, avisa a quien mantiene el portal.');
 }
 linea("  Laravel {$version}, PHP ".PHP_VERSION.': compatible.');
@@ -213,7 +213,19 @@ if (ejecutar($composer.' config repositories.flags-client path packages/flags-cl
     fallo('Composer no pudo registrar la carpeta del paquete (mira el mensaje de arriba).');
 }
 $salida = '';
-if (ejecutarYLeer($composer.' require flags-portal/client:@dev --no-interaction', $target, $salida) !== 0) {
+$instalado = function () use ($target) {
+    return is_file($target.DIRECTORY_SEPARATOR.'vendor'.DIRECTORY_SEPARATOR.'flags-portal'.DIRECTORY_SEPARATOR.'client'.DIRECTORY_SEPARATOR.'composer.json')
+        && strpos((string) file_get_contents($target.DIRECTORY_SEPARATOR.'composer.json'), 'flags-portal/client') !== false;
+};
+$codigo = ejecutarYLeer($composer.' require flags-portal/client:@dev --no-interaction', $target, $salida);
+// Si Composer no pudo resolver, lo deshace todo ("Installation failed, reverting"): eso sí es un fallo.
+$soloScript = $codigo !== 0 && stripos($salida, 'Installation failed') === false && stripos($salida, 'could not be resolved') === false;
+if ($soloScript && $instalado()) {
+    // El paquete se instaló, pero después falló un script propio del sistema (los de
+    // "post-update-cmd" en su composer.json): no es del paquete, se sigue.
+    linea('  Aviso: el paquete quedó instalado, pero después falló un script del propio sistema (mira el mensaje de arriba).');
+    linea('  No es del paquete del portal: se sigue con la conexión.');
+} elseif ($codigo !== 0 || ! $instalado()) {
     // Lo más común: a esta máquina le falta una extensión de PHP que pide OTRO paquete del
     // sistema (bcmath, gd, intl...). Composer lo revisa todo al instalar y se para.
     if (preg_match_all('/requires (?:PHP extension )?ext-([\w-]+)/i', $salida, $faltan)) {
@@ -249,14 +261,24 @@ if ($codigo !== 0) {
 // ---------------------------------------------------------------- 6. Roles
 paso(6, 'Leyendo los roles de los usuarios');
 
-// Con una terminal delante, flags:roles pregunta dónde está el rol si hay dudas (y ofrece
-// escribirlos a mano). Sin terminal (un script, un despliegue) envía lo que ya reconoce.
+// Primero sin preguntar: si los roles se reconocen solos, se envían y no hay nada que elegir.
+// Solo si no se encuentran, y hay una terminal delante, flags:roles pregunta dónde están
+// (o deja escribirlos a mano). Sin terminal (un script, un despliegue) se queda en el aviso.
+$salidaRoles = '';
+$roles = ejecutarYLeer($php.' artisan flags:roles --no-interaction', $target, $salidaRoles);
+$reconocidos = stripos($salidaRoles, 'No se encontró en la base de datos') === false
+    && stripos($salidaRoles, 'se lee de: no se encontró') === false;
 $interactivo = function_exists('stream_isatty') ? @stream_isatty(STDIN) : true;
-if ($interactivo) {
-    linea('  Elige dónde guarda el sistema el rol de cada usuario. Si el sistema no tiene roles,');
-    linea('  elige "Salir sin cambiar nada".');
+if ($roles === 0 && $reconocidos) {
+    linea('  Roles reconocidos solos y enviados al portal.');
+} elseif ($interactivo) {
+    linea();
+    linea('  No se reconocieron los roles solos. Elige dónde guarda el sistema el rol de cada usuario');
+    linea('  (escribe el número y Enter). Si el sistema no tiene roles, elige "Salir sin cambiar nada".');
+    $roles = ejecutar($php.' artisan flags:roles', $target);
+} else {
+    linea('  No se reconocieron los roles solos: elígelos después con php artisan flags:roles');
 }
-$roles = ejecutar($php.' artisan flags:roles'.($interactivo ? '' : ' --no-interaction'), $target);
 
 linea();
 if ($roles !== 0) {

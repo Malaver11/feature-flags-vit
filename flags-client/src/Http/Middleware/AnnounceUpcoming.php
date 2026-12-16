@@ -20,7 +20,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class AnnounceUpcoming
 {
-    public function __construct(private readonly FlagsClient $flags) {}
+    public function __construct(private FlagsClient $flags) {}
 
     public function handle(Request $request, Closure $next): Response
     {

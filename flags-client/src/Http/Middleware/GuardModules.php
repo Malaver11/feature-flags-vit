@@ -19,8 +19,8 @@ use Symfony\Component\HttpFoundation\Response;
 class GuardModules
 {
     public function __construct(
-        private readonly FlagsClient $flags,
-        private readonly RouteModules $modules,
+        private FlagsClient $flags,
+        private RouteModules $modules,
     ) {}
 
     public function handle(Request $request, Closure $next): Response

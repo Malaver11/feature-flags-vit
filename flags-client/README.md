@@ -1,6 +1,6 @@
 # flags-portal/client
 
-Cliente Laravel del portal de feature flags. Conecta cualquier sistema **Laravel 11, 12 o 13 con PHP 8.2+**
+Cliente Laravel del portal de feature flags. Conecta cualquier sistema **Laravel 9, 10, 11, 12 o 13 con PHP 8.0.2+**
 sin cambiar su código: se instala, se pone el token y el portal descubre solo sus
 módulos (a partir de sus URL) y los flags que use.
 

@@ -8,7 +8,6 @@ use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 /**
@@ -200,7 +199,7 @@ class FlagsRolesCommand extends Command
         try {
             $table = $user->getTable();
             $total = DB::table($table)->count();
-            $columns = Schema::getColumns($table);
+            $columns = RoleSchema::columnsOf($user->getConnection(), $table);
         } catch (Throwable) {
             return [];
         }

@@ -65,8 +65,8 @@ class FlagsClient
     private bool $canReport = true;
 
     public function __construct(
-        private readonly Application $app,
-        private readonly RouteModules $modules,
+        private Application $app,
+        private RouteModules $modules,
     ) {}
 
     /**
@@ -104,7 +104,7 @@ class FlagsClient
      */
     public function all(): array
     {
-        return [...$this->defaults(), ...$this->status()['flags']];
+        return array_merge($this->defaults(), $this->status()['flags']);
     }
 
     /**
@@ -226,8 +226,8 @@ class FlagsClient
 
         // El portal acepta 200 flags por envío: un sistema grande (un submódulo por
         // función de cada controller) los manda en varias partes.
-        $chunks = array_chunk(array_values([...$this->pending['flags'], ...$flags]), 200) ?: [[]];
-        $roles = array_values([...$this->pending['roles'], ...$this->declaredRoles()]);
+        $chunks = array_chunk(array_values(array_merge($this->pending['flags'], $flags)), 200) ?: [[]];
+        $roles = array_values(array_merge($this->pending['roles'], $this->declaredRoles()));
         $created = [];
 
         foreach ($chunks as $i => $chunk) {
@@ -235,7 +235,7 @@ class FlagsClient
             if (! $result['ok']) {
                 return $result;
             }
-            $created = [...$created, ...$result['created']];
+            $created = array_merge($created, $result['created']);
         }
 
         return ['created' => $created] + $result;
@@ -304,7 +304,7 @@ class FlagsClient
         ];
 
         if (! $this->configured()) {
-            return [...$result, 'error' => 'Faltan FLAGS_URL o FLAGS_TOKEN en el .env.'];
+            return array_merge($result, ['error' => 'Faltan FLAGS_URL o FLAGS_TOKEN en el .env.']);
         }
 
         if ($role !== null) {
@@ -313,7 +313,7 @@ class FlagsClient
 
         $cached = Cache::get($this->cacheKey($user, $role));
         if (is_array($cached)) {
-            return [...$result, 'ok' => true, 'status' => 'approved', ...$cached];
+            return array_merge($result, ['ok' => true, 'status' => 'approved'], $cached);
         }
 
         try {
@@ -324,7 +324,7 @@ class FlagsClient
         } catch (ConnectionException $e) {
             $this->canReport = false; // no sumar otra espera a cada petición
 
-            return [...$result, 'error' => $this->unreachable($e)];
+            return array_merge($result, ['error' => $this->unreachable($e)]);
         }
 
         // 403 = pendiente de aprobación: el portal sí acepta que le informe sus flags.
@@ -333,7 +333,7 @@ class FlagsClient
         if (! $response->successful()) {
             $this->logWrongEnvironment($response);
 
-            return [...$result, 'error' => $this->failure($response), 'status' => $response->json('status')];
+            return array_merge($result, ['error' => $this->failure($response), 'status' => $response->json('status')]);
         }
 
         $data = [
@@ -343,7 +343,7 @@ class FlagsClient
         ];
         Cache::put($this->cacheKey($user, $role), $data, (int) $this->config('cache_ttl', 30));
 
-        return [...$result, 'ok' => true, 'status' => 'approved', ...$data];
+        return array_merge($result, ['ok' => true, 'status' => 'approved'], $data);
     }
 
     private function send(array $flags, array $roles): array
@@ -469,7 +469,7 @@ class FlagsClient
         if (! $this->config('role') && method_exists($user, 'getRoleNames')) {
             return $this->roleValue($user->getRoleNames()->first());
         }
-        // Bouncer: sus roles por nombre.
+        // Bouncer o Laratrust: sus roles por nombre.
         if (! $this->config('role') && method_exists($user, 'getRoles')) {
             return $this->roleValue($user->getRoles());
         }
@@ -596,7 +596,7 @@ class FlagsClient
             return 'Spatie (laravel-permission)';
         }
         if (! $this->config('role') && method_exists($user, 'getRoles')) {
-            return 'Bouncer';
+            return method_exists($user, 'laratrustUserChecker') || method_exists($user, 'hasRole') ? 'Laratrust' : 'Bouncer';
         }
         $attribute = $this->roleAttribute($user) ?? $this->roleAttributeFromCasts($user);
         $roles = $this->findRoles();
@@ -853,7 +853,7 @@ class FlagsClient
             ? $this->schema()->sourceFor($user, $attribute) : null;
         if ($source !== null) {
             $values = array_keys($this->schema()->rolesOf($source));
-        } elseif (is_string($cast) && enum_exists($cast)) {
+        } elseif (is_string($cast) && function_exists('enum_exists') && enum_exists($cast)) {
             $values = $cast::cases();
         } elseif ($user->isRelation($attribute) && method_exists($user, $attribute)) {
             $values = $user->{$attribute}()->getRelated()->newQuery()->limit(50)->get()->all();
@@ -869,7 +869,7 @@ class FlagsClient
                 $values = $names ? array_values($names) : $values;
             }
             // Los que permite la columna (enum o CHECK), aunque nadie los tenga todavía.
-            $values = [...$values, ...$this->schema()->choices($user, $attribute)];
+            $values = array_merge($values, $this->schema()->choices($user, $attribute));
         } elseif ($this->isForeignKey($attribute)) {
             $values = array_values($this->roleNames($attribute)) ?: array_keys($this->schema()->rolesOf($this->schema()->sourceFor($user, $attribute)));
         }
