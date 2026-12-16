@@ -421,6 +421,8 @@ class BoardMoveController extends Controller
             'features' => $features->map(fn ($feature) => [
                 'key' => $feature->key,
                 'name' => $feature->displayName(),
+                // Módulo que lo contiene (null = suelto o de arriba), como en Feature Flags.
+                'parent' => $feature->parent_key,
                 'states' => (object) $feature->states->mapWithKeys(fn (EnvironmentFeature $state) => [
                     $state->environment->key => $state->snapshot($application),
                 ])->all(),

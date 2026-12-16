@@ -115,6 +115,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::patch('applications/settings', [ApplicationController::class, 'updateSettings'])->name('applications.settings');
     Route::post('applications/{application:key}/token', [ApplicationController::class, 'issueToken'])
         ->name('applications.token');
+    Route::get('applications/{application:key}/connection', [ApplicationController::class, 'connection'])
+        ->name('applications.connection');
     Route::post('applications/{application:key}/package', [ApplicationController::class, 'package'])
         ->name('applications.package');
     Route::post('applications/{application:key}/approve', [ApplicationController::class, 'approve'])

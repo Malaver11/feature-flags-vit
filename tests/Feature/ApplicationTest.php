@@ -192,6 +192,27 @@ class ApplicationTest extends TestCase
         $this->assertSame(['ENCARGADO' => 'Encargado', 'OPERARIO' => 'OPERARIO'], $this->almacen()->roles());
     }
 
+    public function test_the_token_dialog_follows_the_connection_until_roles_arrive(): void
+    {
+        $token = $this->createAlmacen();
+        $check = fn (string $as = 'developer@example.com') => $this->actingAs($this->user($as))
+            ->getJson('/applications/almacen/connection?environment=development');
+
+        $check()->assertOk()->assertJson(['connected' => false, 'modules' => 0, 'roles' => []]);
+
+        $this->sync($token, [['key' => 'module-stock', 'name' => 'Stock']]);
+        $check()->assertJson(['connected' => true, 'modules' => 1, 'roles' => []]);
+
+        $this->sync($token, [['key' => 'module-stock', 'name' => 'Stock']], [['value' => '1', 'label' => 'Encargado']]);
+        $check()->assertJson(['connected' => true, 'roles' => ['Encargado']]);
+
+        // Un token nuevo empieza otra vez sin conexión.
+        $this->issueToken('development');
+        $check()->assertJson(['connected' => false, 'roles' => []]);
+
+        $check('viewer@example.com')->assertForbidden();
+    }
+
     public function test_each_application_only_receives_its_own_flags(): void
     {
         $token = $this->createAlmacen();

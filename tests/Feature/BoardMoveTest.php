@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\AuditLog;
 use App\Models\ChangeRequest;
 use App\Models\EnvironmentFeature;
+use App\Models\Feature;
 use App\Models\ScheduledChange;
 use App\Models\User;
 use Database\Seeders\DemoSeeder;
@@ -293,6 +294,12 @@ class BoardMoveTest extends TestCase
             ->assertJsonPath('environments.0.schedule', true)
             ->assertJsonPath('roles.seller', 'Vendedor')
             ->assertJsonFragment(['key' => 'new-checkout']);
+
+        // Lleva el módulo de cada flag, para elegir por módulo y submódulo.
+        $feature = Feature::where('key', 'new-checkout')->firstOrFail();
+        $feature->forceFill(['parent_key' => 'modulo-ventas'])->save();
+        $flags = collect($this->as('developer')->getJson('/board/catalog?application=tienda')->json('features'))->keyBy('key');
+        $this->assertSame('modulo-ventas', $flags['new-checkout']['parent']);
 
         $this->as('release')->getJson('/board/catalog?application=tienda')
             ->assertJsonPath('environments.2.propose', false)

@@ -18,6 +18,7 @@
  *   3. Añade las líneas de flags.env al .env sin borrar nada (guarda una copia del .env).
  *   4. Lo instala con Composer.
  *   5. Limpia la caché de configuración y muestra la conexión y los módulos detectados.
+ *   6. Busca los roles de los usuarios (pregunta dónde están si hay dudas) y los envía al portal.
  *
  * Sin sintaxis moderna a propósito: en un PHP viejo tiene que poder decir que es viejo.
  */
@@ -33,7 +34,7 @@ function linea($texto = '')
 function paso($numero, $texto)
 {
     linea();
-    linea("[{$numero}/5] {$texto}");
+    linea("[{$numero}/6] {$texto}");
 }
 
 function fallo($texto)
@@ -237,12 +238,31 @@ $php = escapeshellarg(PHP_BINARY);
 ejecutar($php.' artisan config:clear', $target);
 $codigo = ejecutar($php.' artisan flags:status --modules', $target);
 
-linea();
-if ($codigo === 0) {
-    linea('Listo. Si arriba dice "pendiente de aprobación", falta que un Admin la apruebe en el portal');
-    linea('(menú Aplicaciones); hasta entonces el sistema funciona igual que antes.');
-} else {
+if ($codigo !== 0) {
+    linea();
     linea('El paquete quedó instalado, pero la conexión con el portal falló (mira el mensaje de arriba).');
-    linea('Corrige FLAGS_URL o FLAGS_TOKEN en el .env y comprueba con: php artisan flags:status');
+    linea('Corrige FLAGS_URL o FLAGS_TOKEN en el .env, comprueba con: php artisan flags:status');
+    linea('y después envía los roles con: php artisan flags:roles');
+    exit(1);
 }
-exit($codigo === 0 ? 0 : 1);
+
+// ---------------------------------------------------------------- 6. Roles
+paso(6, 'Leyendo los roles de los usuarios');
+
+// Con una terminal delante, flags:roles pregunta dónde está el rol si hay dudas (y ofrece
+// escribirlos a mano). Sin terminal (un script, un despliegue) envía lo que ya reconoce.
+$interactivo = function_exists('stream_isatty') ? @stream_isatty(STDIN) : true;
+if ($interactivo) {
+    linea('  Elige dónde guarda el sistema el rol de cada usuario. Si el sistema no tiene roles,');
+    linea('  elige "Salir sin cambiar nada".');
+}
+$roles = ejecutar($php.' artisan flags:roles'.($interactivo ? '' : ' --no-interaction'), $target);
+
+linea();
+if ($roles !== 0) {
+    linea('La conexión funciona, pero los roles no se enviaron (mira el mensaje de arriba).');
+    linea('Puedes repetirlo cuando quieras con: php artisan flags:roles');
+}
+linea('Listo. Si arriba dice "pendiente de aprobación", falta que un Admin la apruebe en el portal');
+linea('(menú Aplicaciones); hasta entonces el sistema funciona igual que antes.');
+exit(0);

@@ -7,6 +7,7 @@ use App\Models\Application;
 use App\Models\ApplicationToken;
 use App\Models\Environment;
 use App\Models\Setting;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -195,6 +196,29 @@ class ApplicationController extends Controller
         return $this->showToken($application, $environment, $token, $replaced
             ? "Token nuevo de {$environment->name}: el anterior ya no funciona."
             : "Token de {$environment->name} generado.");
+    }
+
+    /**
+     * GET /applications/{application}/connection?environment=development
+     * Para el diálogo del token recién generado: si el sistema ya usó ese token y qué ha
+     * enviado (módulos y roles). El diálogo lo pregunta cada pocos segundos y marca los pasos.
+     */
+    public function connection(Request $request, Application $application): JsonResponse
+    {
+        Gate::authorize('create', Application::class);
+
+        $environment = Environment::where('key', (string) $request->query('environment'))->firstOrFail();
+        $token = $application->tokens()->where('environment_id', $environment->id)->first();
+        $connected = $token?->last_used_at !== null;
+
+        return response()->json([
+            'connected' => $connected,
+            'last_used_at' => $token?->last_used_at?->diffForHumans(),
+            // Lo que el sistema informó (solo cuenta si ya se conectó con este token).
+            'modules' => $connected ? count($application->manifest['flags'] ?? []) : 0,
+            'roles' => $connected ? array_values($application->roles()) : [],
+            'approved' => $application->status === Application::STATUS_APPROVED,
+        ]);
     }
 
     /**

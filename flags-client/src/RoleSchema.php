@@ -282,8 +282,14 @@ class RoleSchema
             }
         };
 
-        // hasRole('x'), hasAnyRole(['x', 'y']), assignRole('x'), Bouncer: isA('x'), isAn('x')
-        if (preg_match_all('/->(?:hasRole|hasAnyRole|hasAllRoles|hasExactRoles|assignRole|syncRoles|removeRole|isA|isAn|isNotA|isNotAn)\s*\(([^)]*)\)/', $code, $matches)) {
+        // hasRole('x'), hasAnyRole(['x', 'y']), assignRole('x')
+        if (preg_match_all('/->(?:hasRole|hasAnyRole|hasAllRoles|hasExactRoles|assignRole|syncRoles|removeRole)\s*\(([^)]*)\)/', $code, $matches)) {
+            array_map($add, $matches[1]);
+        }
+        // Bouncer: $user->isA('x'), auth()->user()->isAn('x'). Solo sobre un usuario: isA() es
+        // un nombre corriente (BookStack: $pagina->isA('chapter') no es un rol).
+        $user = '(?:\$\w*(?:user|usuario|usr|account|cuenta)\w*|auth\(\)->user\(\)|Auth::user\(\)|request\(\)->user\(\)|\$this->user)';
+        if (preg_match_all('/'.$user.'\s*->(?:isA|isAn|isNotA|isNotAn)\s*\(([^)]*)\)/i', $code, $matches)) {
             array_map($add, $matches[1]);
         }
         // @role('x'), @hasrole('x|y'), @hasanyrole('x|y'), @unlessrole('x')
@@ -291,9 +297,14 @@ class RoleSchema
             array_map($add, $matches[1]);
         }
         // middleware: 'role:admin,editor', 'role:admin|editor', 'perfil:1', 'role_or_permission:x'
-        if (preg_match_all('/[\'"](?:role|roles|rol|roles?_or_permission|perfil|perfiles|check_?role|has_?role|is_?role|cargo)\s*:\s*([^\'"\r\n]{1,200})[\'"]/i', $code, $matches)) {
-            foreach ($matches[1] as $list) {
-                $add("'".str_replace("'", '', $list)."'");
+        // (no ->load('roles:id,name') ni with('roles:id,name'): eso elige columnas de Eloquent)
+        if (preg_match_all('/[\'"](?:role|roles|rol|roles?_or_permission|perfil|perfiles|check_?role|has_?role|is_?role|cargo)\s*:\s*([^\'"\r\n]{1,200})[\'"]/i', $code, $matches, PREG_OFFSET_CAPTURE)) {
+            foreach ($matches[0] as $i => [$whole, $offset]) {
+                $before = substr($code, max(0, $offset - 80), min(80, $offset));
+                if (preg_match('/(?:load|with|loadMissing|without|withCount|loadCount)\s*\([^;]*$/i', $before)) {
+                    continue;
+                }
+                $add("'".str_replace("'", '', $matches[1][$i][0])."'");
             }
         }
         // Role::create(['name' => 'x']), Role::firstOrCreate(['nombre' => 'x'])
@@ -359,7 +370,7 @@ class RoleSchema
         foreach ($relevant as $table) {
             $columns[$table] = $this->columns($db, $table);
         }
-        $foreign = [...$foreign, ...$this->guessedKeys($tables, $columns, $foreign, $db)];
+        $foreign = [...$foreign, ...$this->guessedKeys($tables, $columns, $foreign, $db, $users)];
 
         $found = [];
         $userKey = $user->getKeyName();
@@ -495,12 +506,33 @@ class RoleSchema
     /** @return list<string> */
     private function tables(Connection $db): array
     {
-        return match ($db->getDriverName()) {
-            'pgsql' => $db->table('pg_tables')->whereRaw('schemaname = any(current_schemas(false))')->pluck('tablename')->all(),
-            'mysql', 'mariadb' => $db->table('information_schema.tables')->whereRaw('table_schema = database()')
-                ->where('table_type', 'BASE TABLE')->selectRaw('table_name as name')->pluck('name')->all(),
+        // SQL directo: con DB_PREFIX, $db->table() se lo añadiría también a pg_tables.
+        $names = match ($db->getDriverName()) {
+            'pgsql' => array_column($db->select('select tablename as name from pg_tables where schemaname = any(current_schemas(false))'), 'name'),
+            'mysql', 'mariadb' => array_column($db->select(
+                "select table_name as name from information_schema.tables where table_schema = database() and table_type = 'BASE TABLE'"
+            ), 'name'),
             default => array_map(fn ($table) => (string) $table['name'], $db->getSchemaBuilder()->getTables()),
         };
+
+        // Con DB_PREFIX, Laravel trabaja con los nombres sin él: solo cuentan las tablas que lo llevan.
+        $prefix = $db->getTablePrefix();
+        if ($prefix === '') {
+            return array_map('strval', $names);
+        }
+
+        return array_values(array_filter(array_map(
+            fn ($name) => str_starts_with((string) $name, $prefix) ? substr((string) $name, strlen($prefix)) : null,
+            $names,
+        )));
+    }
+
+    /** Nombre sin el DB_PREFIX de Laravel (las claves foráneas lo traen puesto). */
+    private function unprefixed(Connection $db, string $table): string
+    {
+        $prefix = $db->getTablePrefix();
+
+        return $prefix !== '' && str_starts_with($table, $prefix) ? substr($table, strlen($prefix)) : $table;
     }
 
     /** @return array<string, string> [columna => tipo] */
@@ -565,7 +597,13 @@ class RoleSchema
             }
         }
 
-        return array_map(fn ($row) => array_map('strval', (array) $row), $rows);
+        return array_map(function ($row) use ($db): array {
+            $row = array_map('strval', (array) $row);
+            $row['table'] = $this->unprefixed($db, $row['table']);
+            $row['foreign_table'] = $this->unprefixed($db, $row['foreign_table']);
+
+            return $row;
+        }, $rows);
     }
 
     /**
@@ -577,12 +615,22 @@ class RoleSchema
      * @param  list<array<string, string>>  $declared
      * @return list<array{table: string, column: string, foreign_table: string, foreign_column: string}>
      */
-    private function guessedKeys(array $tables, array $columns, array $declared, Connection $db): array
+    private function guessedKeys(array $tables, array $columns, array $declared, Connection $db, string $users = ''): array
     {
         $known = [];
         foreach ($declared as $fk) {
             $known[$fk['table'].'.'.$fk['column']] = true;
         }
+
+        // Muchos sistemas ponen su propio prefijo a todas las tablas (nexopos_users,
+        // wp_users, sis_usuarios): role_id también puede ir a nexopos_roles.
+        $prefixes = ['', 'tbl_'];
+        foreach (array_keys($columns) as $name) {
+            if (preg_match('/^([a-z0-9]+_)/i', $name, $m) && count(array_filter($tables, fn ($t) => str_starts_with($t, $m[1]))) >= 3) {
+                $prefixes[] = $m[1];
+            }
+        }
+        $prefixes = array_values(array_unique($prefixes));
 
         $guessed = [];
         foreach ($columns as $table => $list) {
@@ -591,7 +639,19 @@ class RoleSchema
                     continue;
                 }
                 $base = strtolower($match['a'] ?: $match['b']);
-                foreach ([Str::plural($base), $base.'s', $base.'es', $base, 'tbl_'.Str::plural($base), 'tbl_'.$base] as $candidate) {
+                $names = [Str::plural($base), $base.'s', $base.'es', $base];
+                $candidates = [];
+                // usuario_id / user_id / id_usuario: la tabla de usuarios del sistema, se llame como se llame
+                // (usuarios_prueba, sis_usuarios, usuarios_sistema).
+                if ($users !== '' && in_array($base, self::USER_WORDS, true)) {
+                    $candidates[] = $users;
+                }
+                foreach ($prefixes as $prefix) {
+                    foreach ($names as $name) {
+                        $candidates[] = $prefix.$name;
+                    }
+                }
+                foreach (array_unique($candidates) as $candidate) {
                     if ($candidate === $table || ! in_array($candidate, $tables, true)) {
                         continue;
                     }

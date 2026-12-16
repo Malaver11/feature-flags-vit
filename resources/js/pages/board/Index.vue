@@ -702,11 +702,13 @@ type Catalog = {
         propose: boolean;
         schedule: boolean;
     }[];
-    features: {
-        key: string;
-        name: string;
-        states: Record<string, FlagValue>;
-    }[];
+    features: CatalogFeature[];
+};
+type CatalogFeature = {
+    key: string;
+    name: string;
+    parent: string | null; // módulo que lo contiene, como en Feature Flags
+    states: Record<string, FlagValue>;
 };
 
 const creating = ref<'propose' | 'schedule' | null>(null);
@@ -761,6 +763,9 @@ async function loadCatalog() {
     catalogError.value = '';
     createForm.feature = '';
     createForm.environment = '';
+    pick.module = '';
+    pick.sub = '';
+    pick.fn = '';
 
     if (!createForm.application) {
         return;
@@ -830,6 +835,98 @@ watch(createCurrent, (current) => {
                 ? current.percentage
                 : 100;
     }
+});
+
+// ---- Elegir el flag como en Feature Flags: módulo › submódulo › función ----
+// Los módulos son los de arriba que tienen algo dentro (o key "modulo-…"); el resto, sueltos.
+// En cada nivel "" = el de arriba entero (por ejemplo, el módulo y no uno de sus submódulos).
+const pick = reactive({ module: '', sub: '', fn: '' });
+
+const catalogByKey = computed<Record<string, CatalogFeature>>(() =>
+    Object.fromEntries(
+        (catalog.value?.features ?? []).map((flag) => [flag.key, flag]),
+    ),
+);
+
+const catalogChildren = computed(() => {
+    const map: Record<string, CatalogFeature[]> = {};
+    for (const flag of catalog.value?.features ?? []) {
+        if (flag.parent && catalogByKey.value[flag.parent]) {
+            (map[flag.parent] ??= []).push(flag);
+        }
+    }
+
+    return map;
+});
+
+const catalogTop = computed(() =>
+    (catalog.value?.features ?? []).filter(
+        (flag) => !flag.parent || !catalogByKey.value[flag.parent],
+    ),
+);
+const isCatalogModule = (flag: CatalogFeature) =>
+    flag.key.startsWith('modulo-') || !!catalogChildren.value[flag.key];
+const catalogModules = computed(() => catalogTop.value.filter(isCatalogModule));
+const catalogLoose = computed(() =>
+    catalogTop.value.filter((flag) => !isCatalogModule(flag)),
+);
+
+// Todo lo que cuelga de un flag (sin él), con su nivel para sangrarlo: controller › función.
+function descendantsOf(
+    key: string,
+    depth = 0,
+    seen = new Set<string>(),
+): { flag: CatalogFeature; depth: number }[] {
+    if (seen.has(key)) {
+        return [];
+    }
+    seen.add(key);
+
+    return (catalogChildren.value[key] ?? []).flatMap((child) => [
+        { flag: child, depth },
+        ...descendantsOf(child.key, depth + 1, seen),
+    ]);
+}
+
+const pickSubs = computed(() =>
+    pick.module ? (catalogChildren.value[pick.module] ?? []) : [],
+);
+const pickFns = computed(() => (pick.sub ? descendantsOf(pick.sub) : []));
+
+watch(
+    () => pick.module,
+    () => {
+        pick.sub = '';
+        pick.fn = '';
+    },
+);
+watch(
+    () => pick.sub,
+    () => (pick.fn = ''),
+);
+watch(
+    () => [pick.module, pick.sub, pick.fn],
+    () => (createForm.feature = pick.fn || pick.sub || pick.module),
+);
+
+// Si el módulo (o un submódulo de arriba) está apagado en ese ambiente, el sistema
+// recibe apagado todo lo de dentro: se avisa, como en Feature Flags.
+const createBlockedBy = computed(() => {
+    let parentKey = catalogByKey.value[createForm.feature]?.parent;
+    const seen = new Set<string>();
+    while (parentKey && !seen.has(parentKey)) {
+        seen.add(parentKey);
+        const parent = catalogByKey.value[parentKey];
+        if (!parent) {
+            return null;
+        }
+        if (!parent.states[createForm.environment]?.enabled) {
+            return parent;
+        }
+        parentKey = parent.parent;
+    }
+
+    return null;
 });
 
 const createReady = computed(() =>
@@ -1582,20 +1679,95 @@ const selectClass =
                     <template v-else>
                         <div class="grid gap-3 sm:grid-cols-2">
                             <div class="grid gap-2">
-                                <Label for="c-feature">Flag</Label>
+                                <Label for="c-module">Módulo</Label>
                                 <select
-                                    id="c-feature"
-                                    v-model="createForm.feature"
+                                    id="c-module"
+                                    v-model="pick.module"
                                     :class="selectClass"
                                     required
                                 >
-                                    <option value="" disabled>Elige uno</option>
+                                    <option value="" disabled>
+                                        Elige un módulo…
+                                    </option>
+                                    <optgroup
+                                        v-if="catalogModules.length"
+                                        label="Módulos"
+                                    >
+                                        <option
+                                            v-for="m in catalogModules"
+                                            :key="m.key"
+                                            :value="m.key"
+                                        >
+                                            {{ m.name
+                                            }}{{
+                                                catalogChildren[m.key]
+                                                    ? ` · ${catalogChildren[m.key].length} submódulo(s)`
+                                                    : ''
+                                            }}
+                                        </option>
+                                    </optgroup>
+                                    <optgroup
+                                        v-if="catalogLoose.length"
+                                        label="Flags sueltos, fuera de los módulos"
+                                    >
+                                        <option
+                                            v-for="f in catalogLoose"
+                                            :key="f.key"
+                                            :value="f.key"
+                                        >
+                                            {{ f.name }}
+                                        </option>
+                                    </optgroup>
+                                </select>
+                            </div>
+                            <div class="grid gap-2">
+                                <Label for="c-sub">Submódulo</Label>
+                                <select
+                                    id="c-sub"
+                                    v-model="pick.sub"
+                                    :class="selectClass"
+                                    :disabled="!pickSubs.length"
+                                >
+                                    <option value="">
+                                        {{
+                                            pickSubs.length
+                                                ? 'El módulo entero'
+                                                : pick.module
+                                                  ? 'No tiene submódulos'
+                                                  : 'Primero elige un módulo'
+                                        }}
+                                    </option>
                                     <option
-                                        v-for="f in catalog.features"
+                                        v-for="f in pickSubs"
                                         :key="f.key"
                                         :value="f.key"
                                     >
-                                        {{ f.name }}
+                                        {{ f.name
+                                        }}{{
+                                            catalogChildren[f.key]
+                                                ? ` · ${catalogChildren[f.key].length} función(es)`
+                                                : ''
+                                        }}
+                                    </option>
+                                </select>
+                            </div>
+                            <div v-if="pickFns.length" class="grid gap-2">
+                                <Label for="c-fn">Función</Label>
+                                <select
+                                    id="c-fn"
+                                    v-model="pick.fn"
+                                    :class="selectClass"
+                                >
+                                    <option value="">
+                                        El submódulo entero
+                                    </option>
+                                    <option
+                                        v-for="item in pickFns"
+                                        :key="item.flag.key"
+                                        :value="item.flag.key"
+                                    >
+                                        {{ '\u00a0\u00a0'.repeat(item.depth)
+                                        }}{{ item.flag.name }}
                                     </option>
                                 </select>
                             </div>
@@ -1625,6 +1797,15 @@ const selectClass =
                                 <strong>{{
                                     formatValue(createCurrent, catalog.roles)
                                 }}</strong>
+                            </p>
+                            <p
+                                v-if="createBlockedBy"
+                                class="rounded-md bg-amber-50 p-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                            >
+                                Su módulo
+                                <strong>{{ createBlockedBy.name }}</strong>
+                                está apagado en este ambiente: el sistema lo
+                                recibe apagado mientras siga así.
                             </p>
 
                             <div

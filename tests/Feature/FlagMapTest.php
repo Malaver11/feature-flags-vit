@@ -139,6 +139,9 @@ class FlagMapTest extends TestCase
         $after = $this->apiFlags();
         $this->assertTrue($after['modulo-ventas']);
         unset($after['modulo-ventas']);
+        // Lo que recibe cada flag no cambia; el orden de la lista da igual.
+        ksort($before);
+        ksort($after);
         $this->assertSame($before, $after);
 
         // Un grupo no está en el código: nunca sale como "sin uso".

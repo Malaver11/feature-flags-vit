@@ -748,7 +748,13 @@ class FlagsClient
         }
 
         try {
-            return array_filter($this->schema()->rolesOf($this->schemaSourceInUse(new $class)));
+            $user = new $class;
+            $labels = array_filter($this->schema()->rolesOf($this->schemaSourceInUse($user)));
+
+            // El rol se lee por una relación (roles()) o una columna que la base no relaciona:
+            // los nombres para mostrar salen igual de la tabla de roles que se reconoce sola.
+            // Solo se usan los de los valores que se envían (declaredRoles busca por valor).
+            return $labels ?: array_filter($this->schema()->rolesOf($this->schema()->source($user)));
         } catch (Throwable) {
             return [];
         }

@@ -2,6 +2,7 @@
 import { Head, router, useForm, usePage } from '@inertiajs/vue3';
 import {
     Check,
+    Circle,
     Copy,
     Download,
     KeyRound,
@@ -9,7 +10,7 @@ import {
     Trash2,
     Unplug,
 } from '@lucide/vue';
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
 import ApplicationController from '@/actions/App/Http/Controllers/ApplicationController';
 import Heading from '@/components/Heading.vue';
@@ -26,7 +27,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { xsrfToken } from '@/lib/jsonRequest';
+import { jsonRequest, xsrfToken } from '@/lib/jsonRequest';
 import { index as applicationsIndex } from '@/routes/applications';
 
 // ---- Tipos de los datos que manda ApplicationController@index ----
@@ -137,10 +138,119 @@ const tokenOpen = computed({
     get: () => newToken.value !== null,
     set: (open: boolean) => {
         if (!open) {
-            newToken.value = null;
+            closeToken();
         }
     },
 });
+
+// ---- Seguimiento de la conexión: el diálogo no se cierra hasta completarla ----
+// Cada pocos segundos pregunta al portal si el sistema ya usó el token y qué envió.
+type Connection = {
+    connected: boolean;
+    last_used_at: string | null;
+    modules: number;
+    roles: string[];
+    approved: boolean;
+};
+
+const connection = ref<Connection | null>(null);
+const downloaded = ref(false);
+const noRoles = ref(false); // el sistema no tiene roles: ese paso no hace falta
+let polling: ReturnType<typeof setInterval> | undefined;
+
+async function checkConnection() {
+    const token = newToken.value;
+    if (!token) {
+        return;
+    }
+
+    const result = await jsonRequest<Connection>(
+        'GET',
+        ApplicationController.connection.url(token.key, {
+            query: { environment: token.environment },
+        }),
+    );
+
+    // Puede que mientras tanto se cerrara o llegara otro token.
+    if (result.ok && newToken.value === token) {
+        connection.value = result.data;
+    }
+}
+
+function stopPolling() {
+    clearInterval(polling);
+    polling = undefined;
+}
+
+watch(newToken, (token) => {
+    stopPolling();
+    connection.value = null;
+    downloaded.value = false;
+    noRoles.value = false;
+
+    if (token) {
+        checkConnection();
+        polling = setInterval(checkConnection, 4000);
+    }
+});
+
+onBeforeUnmount(stopPolling);
+
+const connectionSteps = computed(() => {
+    const status = connection.value;
+
+    return [
+        {
+            done: downloaded.value || Boolean(status?.connected),
+            label: 'Descargar los archivos de conexión',
+            detail: 'Con el botón de abajo.',
+        },
+        {
+            done: Boolean(status?.connected),
+            label: 'El sistema se conecta con este token',
+            detail: status?.connected
+                ? `Se conectó ${status.last_used_at ?? ''}.`
+                : 'Esperando a que el sistema se conecte (instalador, flags:status o php flags.php)…',
+        },
+        {
+            done: Boolean(status?.connected && status.modules > 0),
+            label: 'El portal recibe sus módulos',
+            detail: status?.modules
+                ? `${status.modules} módulo(s) o flag(s) recibidos.`
+                : 'Todavía no ha enviado ninguno.',
+        },
+        {
+            done: Boolean(status?.roles.length) || noRoles.value,
+            label: 'El portal recibe sus roles',
+            detail: status?.roles.length
+                ? status.roles.slice(0, 8).join(', ') +
+                  (status.roles.length > 8 ? '…' : '')
+                : noRoles.value
+                  ? 'Marcado: este sistema no tiene roles.'
+                  : 'Todavía no han llegado (el instalador los lee en su último paso).',
+            optional: true,
+        },
+    ];
+});
+
+const connectionComplete = computed(() =>
+    connectionSteps.value.every((step) => step.done),
+);
+
+// Cerrar antes de terminar: el token no se vuelve a mostrar, así que se pregunta.
+function closeToken() {
+    if (
+        !connectionComplete.value &&
+        !confirm(
+            'La conexión todavía no está completa. Si cierras, el token no se vuelve a mostrar ' +
+                '(tendrías que generar otro). ¿Cerrar de todos modos?',
+        )
+    ) {
+        return;
+    }
+
+    newToken.value = null;
+}
 
 // En qué está hecho el sistema que se conecta: cambia el zip y los pasos.
 type SystemType = 'laravel' | 'php';
@@ -212,6 +322,8 @@ const phpRequireLine = "require_once __DIR__ . '/flags.php';";
 const phpPrependCommand =
     'php -d auto_prepend_file=$PWD/flags.php -S localhost:8080';
 
+const installCommand = 'php /ruta/del/zip/instalar.php';
+
 const envSnippet = computed(() =>
     newToken.value
         ? `FLAGS_URL=${props.portalUrl}\nFLAGS_TOKEN=${newToken.value.token}\nFLAGS_MODULES_BY=${modulesBy.value}\n${newToken.value.hint}`
@@ -273,6 +385,7 @@ async function downloadPackage() {
         document.body.appendChild(link);
         link.click();
         link.remove();
+        downloaded.value = true;
         setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch {
         toast.error(
@@ -686,7 +799,13 @@ function issueToken(app: Application, token: AppToken) {
 
     <!-- Token recién generado -->
     <Dialog v-model:open="tokenOpen">
-        <DialogContent v-if="newToken" class="sm:max-w-2xl">
+        <DialogContent
+            v-if="newToken"
+            class="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+            :show-close-button="false"
+            @interact-outside.prevent
+            @escape-key-down.prevent
+        >
             <DialogHeader>
                 <DialogTitle>
                     Token de {{ newToken.name }} ·
@@ -702,6 +821,43 @@ function issueToken(app: Application, token: AppToken) {
             </DialogHeader>
 
             <div class="grid gap-4 text-sm">
+                <!-- Pasos de la conexión: se marcan solos; el diálogo sigue abierto hasta el final -->
+                <ol class="grid gap-2 rounded-md border p-3">
+                    <li
+                        v-for="(step, i) in connectionSteps"
+                        :key="i"
+                        class="flex items-start gap-2"
+                    >
+                        <Check
+                            v-if="step.done"
+                            class="mt-0.5 size-4 shrink-0 text-emerald-600"
+                        />
+                        <Circle
+                            v-else
+                            class="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                        />
+                        <div class="grid gap-0.5">
+                            <span :class="{ 'font-medium': !step.done }">
+                                {{ i + 1 }}. {{ step.label }}
+                            </span>
+                            <span class="text-xs text-muted-foreground">
+                                {{ step.detail }}
+                            </span>
+                            <label
+                                v-if="
+                                    step.optional &&
+                                    !connection?.roles.length &&
+                                    connection?.connected
+                                "
+                                class="flex items-center gap-2 text-xs"
+                            >
+                                <input v-model="noRoles" type="checkbox" />
+                                Este sistema no tiene roles
+                            </label>
+                        </div>
+                    </li>
+                </ol>
+
                 <div class="flex flex-wrap items-center gap-2">
                     <span class="text-muted-foreground"
                         >¿En qué está hecho el sistema?</span
@@ -832,8 +988,7 @@ function issueToken(app: Application, token: AppToken) {
                     <div class="grid gap-2">
                         <div class="flex items-center justify-between">
                             <p class="font-medium">
-                                4. Opcional: si en el portal no aparecen los
-                                roles
+                                4. Si arriba no se marca el paso de los roles
                             </p>
                             <Button
                                 size="sm"
@@ -873,6 +1028,30 @@ function issueToken(app: Application, token: AppToken) {
                 </template>
 
                 <template v-else>
+                    <div class="grid gap-2">
+                        <div class="flex items-center justify-between">
+                            <p class="font-medium">
+                                Lo más fácil: el instalador (hace los pasos 1 a
+                                4, roles incluidos)
+                            </p>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                @click="copy(installCommand)"
+                            >
+                                <Copy /> Copiar
+                            </Button>
+                        </div>
+                        <pre
+                            class="overflow-x-auto rounded-md bg-muted p-3 text-xs"
+                        ><code>{{ installCommand }}</code></pre>
+                        <p class="text-xs text-muted-foreground">
+                            Desde la raíz del sistema (donde está
+                            <code>artisan</code>), con la ruta donde
+                            descomprimiste el zip. O a mano:
+                        </p>
+                    </div>
+
                     <div class="grid gap-2">
                         <p class="font-medium">
                             1. Instalar el paquete en el sistema
@@ -915,8 +1094,7 @@ composer require flags-portal/client:@dev</code></pre>
                     <div class="grid gap-2">
                         <div class="flex items-center justify-between">
                             <p class="font-medium">
-                                4. Opcional: si en el portal no aparecen los
-                                roles
+                                4. Si arriba no se marca el paso de los roles
                             </p>
                             <Button
                                 size="sm"
@@ -940,8 +1118,23 @@ composer require flags-portal/client:@dev</code></pre>
                 </template>
             </div>
 
-            <DialogFooter>
-                <Button @click="tokenOpen = false">Listo</Button>
+            <DialogFooter class="items-center gap-2">
+                <p
+                    v-if="!connectionComplete"
+                    class="mr-auto text-xs text-muted-foreground"
+                >
+                    Esta ventana sigue abierta hasta que se completen los pasos.
+                </p>
+                <Button
+                    v-if="!connectionComplete"
+                    variant="ghost"
+                    @click="closeToken"
+                >
+                    Terminar más tarde
+                </Button>
+                <Button :disabled="!connectionComplete" @click="closeToken">
+                    Listo
+                </Button>
             </DialogFooter>
         </DialogContent>
     </Dialog>

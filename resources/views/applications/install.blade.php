@@ -14,8 +14,9 @@ php /ruta/donde/descomprimiste/el/zip/instalar.php
 En Windows igual, con la ruta de Windows: `php C:\Users\yo\Descargas\conexion\instalar.php`.
 
 El instalador comprueba que el sistema es compatible, copia el paquete, añade la configuración al `.env`
-sin borrar nada (deja una copia en `.env.antes-de-flags`), lo instala con Composer y muestra la conexión y
-los módulos detectados. Si algo falla, se para y dice qué hacer. Se puede volver a ejecutar sin problema
+sin borrar nada (deja una copia en `.env.antes-de-flags`), lo instala con Composer, muestra la conexión y
+los módulos detectados y, al final, busca los roles de los usuarios y los envía al portal (si duda dónde
+están, pregunta; si el sistema no tiene roles, elige "Salir sin cambiar nada"). Si algo falla, se para y dice qué hacer. Se puede volver a ejecutar sin problema
 (por ejemplo, con un zip nuevo).
 
 Si prefieres hacerlo a mano, son los pasos 1 a 3.
