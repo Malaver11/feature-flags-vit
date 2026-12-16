@@ -1181,7 +1181,7 @@ const selectClass =
                     :title="
                         dragActions(card).length ? dragHint(card) : undefined
                     "
-                    class="grid gap-2 rounded-lg border bg-background p-3 text-sm shadow-xs transition hover:border-primary/50"
+                    class="grid gap-2 rounded-lg border bg-card p-3 text-sm shadow-xs transition hover:border-primary/50"
                     :class="{
                         'cursor-grab active:cursor-grabbing':
                             dragActions(card).length,

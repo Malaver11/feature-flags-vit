@@ -91,24 +91,25 @@
 
 :root {
     /* Paleta de VIT: azules corporativos y el gris del logo (#8f8f8f). */
-    --background: hsl(0 0% 100%);
+    /* Fondo gris azulado (no blanco puro: deslumbraba); tarjetas y menús un poco más claros. */
+    --background: hsl(214 18% 91%);
     --foreground: hsl(220 40% 13%);
-    --card: hsl(0 0% 100%);
+    --card: hsl(214 25% 96%);
     --card-foreground: hsl(220 40% 13%);
-    --popover: hsl(0 0% 100%);
+    --popover: hsl(214 25% 96%);
     --popover-foreground: hsl(220 40% 13%);
     --primary: hsl(215 80% 40%);
     --primary-foreground: hsl(0 0% 100%);
-    --secondary: hsl(214 45% 94%);
+    --secondary: hsl(214 32% 87%);
     --secondary-foreground: hsl(216 60% 22%);
-    --muted: hsl(214 35% 96%);
-    --muted-foreground: hsl(215 14% 44%);
-    --accent: hsl(214 75% 95%);
+    --muted: hsl(214 22% 87%);
+    --muted-foreground: hsl(215 16% 38%);
+    --accent: hsl(214 55% 88%);
     --accent-foreground: hsl(215 80% 30%);
     --destructive: hsl(0 84.2% 60.2%);
     --destructive-foreground: hsl(0 0% 98%);
-    --border: hsl(214 28% 90%);
-    --input: hsl(214 25% 85%);
+    --border: hsl(214 20% 81%);
+    --input: hsl(214 18% 74%);
     --ring: hsl(215 80% 45%);
     --chart-1: hsl(215 80% 45%);
     --chart-2: hsl(199 85% 46%);
