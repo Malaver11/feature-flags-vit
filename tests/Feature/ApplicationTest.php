@@ -348,6 +348,14 @@ class ApplicationTest extends TestCase
         $this->assertStringContainsString('Instalador del portal de feature flags', $zip->getFromName('instalar.php'));
         $this->assertFalse($zip->locateName('flags-client/installer/instalar.php'));
         $this->assertStringContainsString('instalar.php', $zip->getFromName('INSTALAR.md'));
+        // Doble clic: instalar.bat con saltos de línea de Windows e instalar.sh ejecutable.
+        $this->assertStringContainsString("instalar.php\r\n", $zip->getFromName('instalar.bat'));
+        $this->assertStringContainsString('php instalar.php', $zip->getFromName('instalar.sh'));
+        $zip->getExternalAttributesName('instalar.sh', $system, $attributes);
+        $this->assertSame(0755, ($attributes >> 16) & 0777);
+        // Sin carpeta indicada: el instalador busca el sistema solo.
+        $this->assertSame(['aplicacion' => 'Almacén', 'ambiente' => 'Desarrollo', 'carpeta' => null],
+            json_decode($zip->getFromName('instalar.json'), true));
         $zip->close();
     }
 
@@ -397,6 +405,12 @@ class ApplicationTest extends TestCase
         $this->assertStringNotContainsString("'by' => 'pages',", $zip->getFromName('flags.php'));
         $this->assertStringContainsString("viene puesto `'by' => 'controller'`", $zip->getFromName('INSTALAR.md'));
         $this->assertStringContainsString("'by' => 'pages',", $download(['token' => $token, 'type' => 'php'])->getFromName('flags.php'));
+
+        // Laravel: la carpeta del sistema va en instalar.json y en INSTALAR.md, no en flags.env.
+        $zip = $download(['token' => $token, 'path' => '  C:\\xampp\\htdocs\\almacen ']);
+        $this->assertSame('C:\\xampp\\htdocs\\almacen', json_decode($zip->getFromName('instalar.json'), true)['carpeta']);
+        $this->assertStringContainsString('C:\\xampp\\htdocs\\almacen', $zip->getFromName('INSTALAR.md'));
+        $this->assertStringNotContainsString('xampp', $zip->getFromName('flags.env'));
 
         // Laravel: queda en flags.env.
         $zip = $download(['token' => $token, 'by' => 'carpeta']);

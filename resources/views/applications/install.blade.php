@@ -3,15 +3,35 @@
 Este zip trae todo lo necesario. Funciona con Laravel 9, 10, 11, 12 o 13 (PHP 8.0.2+) y no hay que cambiar el
 código del sistema.
 
-## Forma rápida: el instalador
+## Forma rápida: doble clic
 
-Descomprime el zip, entra en la carpeta del sistema (la que tiene `artisan` y `composer.json`) y ejecuta:
+@if ($path !== '')
+1. Descomprime este zip en cualquier sitio: al descargarlo se indicó la carpeta del sistema
+   (`{!! $path !!}`) y el instalador va directo a ella.
+@else
+1. Descomprime este zip **dentro de la carpeta del sistema** (la que tiene `artisan` y `composer.json`),
+   por ejemplo en `mi-sistema/conexion/`.
+@endif
+2. Dale doble clic a **`instalar.bat`** (Windows) o **`instalar.sh`** (Linux; si el explorador pregunta,
+   elige "Ejecutar en una terminal").
+
+Se abre una ventana que busca el sistema: primero en la carpeta indicada en el portal, si existe; si no,
+subiendo de carpeta en carpeta desde el zip; y si tampoco, pide que arrastres ahí la carpeta del sistema.
+Antes de cambiar nada enseña la carpeta, su nombre (`APP_NAME`) y con qué aplicación del portal se va a
+conectar, y pregunta si es correcto (Enter = sí). Hace falta PHP en el equipo; en Windows también se busca
+el de XAMPP, Laragon o WampServer.
+
+## Desde una terminal (por ejemplo, en un servidor por SSH)
+
+Entra en la carpeta del sistema y ejecuta:
 
 ```
 php /ruta/donde/descomprimiste/el/zip/instalar.php
 ```
 
 En Windows igual, con la ruta de Windows: `php C:\Users\yo\Descargas\conexion\instalar.php`.
+
+## Qué hace el instalador
 
 El instalador comprueba que el sistema es compatible, copia el paquete, añade la configuración al `.env`
 sin borrar nada (deja una copia en `.env.antes-de-flags`), lo instala con Composer, muestra la conexión y

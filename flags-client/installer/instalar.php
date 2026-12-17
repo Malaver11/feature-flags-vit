@@ -12,6 +12,15 @@
  *
  *     php /ruta/del/zip/instalar.php /ruta/del/sistema
  *
+ * o con doble clic en instalar.bat (Windows) o instalar.sh (Linux), que vienen en el mismo
+ * zip. Dónde está el sistema, en este orden:
+ *   1. la carpeta indicada en el portal al descargar el zip (instalar.json), si existe;
+ *   2. la carpeta desde la que se ejecuta, o subiendo de carpeta en carpeta desde el zip
+ *      (el zip descomprimido DENTRO del sistema);
+ *   3. si no, pide que se arrastre a la ventana la carpeta del sistema.
+ * Con una ventana delante, siempre pide confirmación (carpeta, APP_NAME y la aplicación del
+ * portal) antes de cambiar nada.
+ *
  * Qué hace, en orden (si algo falla, se para y dice qué hacer):
  *   1. Comprueba que es un proyecto Laravel 9 a 13 con PHP 8.0.2 o más.
  *   2. Copia el paquete a packages/flags-client (si ya estaba, lo reemplaza).
@@ -23,8 +32,113 @@
  * Sin sintaxis moderna a propósito: en un PHP viejo tiene que poder decir que es viejo.
  */
 $zip = __DIR__;
-$target = isset($argv[1]) ? $argv[1] : getcwd();
-$target = rtrim((string) realpath($target), DIRECTORY_SEPARATOR);
+
+/** ¿Es la raíz de un proyecto Laravel? (tiene artisan y composer.json) */
+function esLaravel($carpeta)
+{
+    return $carpeta !== '' && is_file($carpeta.DIRECTORY_SEPARATOR.'artisan')
+        && is_file($carpeta.DIRECTORY_SEPARATOR.'composer.json');
+}
+
+/** La raíz de Laravel más cercana subiendo desde $carpeta (ella incluida), o null. */
+function buscarHaciaArriba($carpeta)
+{
+    $carpeta = (string) realpath($carpeta);
+    while ($carpeta !== '') {
+        if (esLaravel($carpeta)) {
+            return $carpeta;
+        }
+        $padre = dirname($carpeta);
+        if ($padre === $carpeta) {
+            return null;
+        }
+        $carpeta = $padre;
+    }
+
+    return null;
+}
+
+echo 'Instalador del portal de feature flags'.PHP_EOL;
+
+$interactivoAlInicio = function_exists('stream_isatty') ? @stream_isatty(STDIN) : true;
+
+/** Pregunta en la ventana y devuelve lo escrito, sin comillas (las pone al arrastrar). */
+function preguntar($texto)
+{
+    echo $texto;
+
+    return trim((string) fgets(STDIN), " \t\n\r\0\x0B\"'");
+}
+
+/** APP_NAME del .env del sistema, para la confirmación (null si no hay). */
+function nombreDelSistema($carpeta)
+{
+    $env = (string) @file_get_contents($carpeta.DIRECTORY_SEPARATOR.'.env');
+
+    return preg_match('/^APP_NAME=(.*)$/m', $env, $m) ? trim($m[1], " \t\r\"'") : null;
+}
+
+// Qué aplicación y ambiente trae el zip, y la carpeta del sistema si se indicó en el
+// portal al descargarlo. Los zips antiguos no traen instalar.json.
+$datos = json_decode((string) @file_get_contents($zip.DIRECTORY_SEPARATOR.'instalar.json'), true);
+$datos = is_array($datos) ? $datos : [];
+
+$target = null;
+if (isset($argv[1])) {
+    $target = $argv[1]; // indicada a mano: se usa tal cual
+} else {
+    // 1. La carpeta que se escribió en el portal, si de verdad tiene el sistema.
+    if (! empty($datos['carpeta'])) {
+        if (esLaravel((string) realpath($datos['carpeta']))) {
+            $target = $datos['carpeta'];
+        } else {
+            echo PHP_EOL.'Aviso: en la carpeta indicada en el portal ('.$datos['carpeta'].') no hay un proyecto Laravel.'.PHP_EOL
+                .'Busco el sistema junto al zip.'.PHP_EOL;
+        }
+    }
+    // 2. La carpeta desde la que se ejecuta, y si no, subiendo desde el zip (doble clic).
+    if ($target === null && esLaravel((string) realpath(getcwd())) && realpath(getcwd()) !== realpath($zip)) {
+        $target = getcwd();
+    }
+    if ($target === null) {
+        $target = buscarHaciaArriba(dirname($zip));
+    }
+    if ($target === null && realpath(getcwd()) !== realpath($zip)) {
+        $target = buscarHaciaArriba(getcwd());
+    }
+    // 3. Que la arrastren a la ventana.
+    if ($target === null && $interactivoAlInicio) {
+        $escrita = preguntar(PHP_EOL.'No encuentro el sistema. Arrastra aquí la carpeta del sistema'.PHP_EOL
+            .'(la que tiene artisan) o escribe su ruta, y pulsa Enter:'.PHP_EOL.'> ');
+        $target = $escrita !== '' ? $escrita : null;
+    }
+}
+
+// Confirmación antes de tocar nada (solo con una ventana delante: un despliegue no pregunta).
+while ($interactivoAlInicio && $target !== null && esLaravel((string) realpath($target))) {
+    $carpeta = (string) realpath($target);
+    $nombre = nombreDelSistema($carpeta);
+    echo PHP_EOL.'Encontré este sistema:'.PHP_EOL
+        .'  Carpeta: '.$carpeta.PHP_EOL
+        .'  Nombre:  '.($nombre !== null && $nombre !== '' ? $nombre : '(sin APP_NAME en su .env)').PHP_EOL;
+    if (! empty($datos['aplicacion'])) {
+        echo 'Se va a conectar como "'.$datos['aplicacion'].'"'
+            .(! empty($datos['ambiente']) ? ' ('.$datos['ambiente'].')' : '').' en el portal.'.PHP_EOL;
+    }
+    $respuesta = strtolower(preguntar('¿Es correcto? [S/n] '));
+    if ($respuesta === '' || $respuesta[0] === 's' || $respuesta[0] === 'y') {
+        break;
+    }
+    $escrita = preguntar(PHP_EOL.'Arrastra aquí la carpeta del sistema correcto (o escribe su ruta) y pulsa Enter.'.PHP_EOL
+        .'Para salir sin cambiar nada, pulsa Enter sin escribir nada:'.PHP_EOL.'> ');
+    if ($escrita === '') {
+        echo PHP_EOL.'Salgo sin cambiar nada.'.PHP_EOL;
+        exit(1);
+    }
+    $target = $escrita;
+}
+
+$target = rtrim((string) realpath((string) $target), DIRECTORY_SEPARATOR);
 
 function linea($texto = '')
 {
@@ -115,7 +229,6 @@ function composer($carpeta)
     return $codigo === 0 ? 'composer' : null;
 }
 
-linea('Instalador del portal de feature flags');
 linea('Sistema: '.($target !== '' ? $target : '(no existe la carpeta indicada)'));
 
 // ---------------------------------------------------------------- 1. Comprobaciones
@@ -129,7 +242,8 @@ if (! is_dir($zip.DIRECTORY_SEPARATOR.'flags-client') || ! is_file($zip.DIRECTOR
 }
 if ($target === '' || ! is_file($target.DIRECTORY_SEPARATOR.'artisan') || ! is_file($target.DIRECTORY_SEPARATOR.'composer.json')) {
     fallo('Esta carpeta no es la raíz de un proyecto Laravel (no tiene artisan y composer.json). '
-        .'Entra en la carpeta del sistema y ejecuta: php '.$zip.DIRECTORY_SEPARATOR.'instalar.php');
+        .'Descomprime el zip dentro de la carpeta del sistema y vuelve a darle doble clic a instalar, '
+        .'o entra en la carpeta del sistema y ejecuta: php '.$zip.DIRECTORY_SEPARATOR.'instalar.php');
 }
 if (realpath($zip) === $target) {
     fallo('Estás ejecutándolo dentro de la carpeta del zip. Entra en la carpeta del sistema, o indícala: php instalar.php /ruta/del/sistema');

@@ -307,6 +307,10 @@ const modulesByOptions: Record<
 
 const modulesBy = ref<ModulesBy>('url');
 
+// Carpeta del sistema en su máquina (opcional, solo Laravel): va en instalar.json del zip
+// y el instalador va directo a ella. Vacía o mal escrita = la busca él solo.
+const systemPath = ref('');
+
 watch(systemType, (type) => {
     modulesBy.value = modulesByOptions[type][0].value;
 });
@@ -366,6 +370,10 @@ async function downloadPackage() {
                     token: newToken.value.token,
                     type: systemType.value,
                     by: modulesBy.value,
+                    path:
+                        systemType.value === 'laravel'
+                            ? systemPath.value.trim()
+                            : '',
                 }),
             },
         );
@@ -900,6 +908,28 @@ function issueToken(app: Application, token: AppToken) {
                     </p>
                 </div>
 
+                <div v-if="systemType === 'laravel'" class="grid gap-1">
+                    <Label for="system-path">
+                        Carpeta del sistema
+                        <span class="font-normal text-muted-foreground"
+                            >(opcional)</span
+                        >
+                    </Label>
+                    <Input
+                        id="system-path"
+                        v-model="systemPath"
+                        maxlength="500"
+                        placeholder="/var/www/tienda  o  C:\xampp\htdocs\tienda"
+                    />
+                    <p class="text-xs text-muted-foreground">
+                        Donde está el sistema (la carpeta con
+                        <code>artisan</code>) en la máquina donde se va a
+                        instalar. El instalador irá directo a ella; si la dejas
+                        vacía o no existe, busca el sistema solo. Siempre pide
+                        confirmación antes de cambiar nada.
+                    </p>
+                </div>
+
                 <div
                     class="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
                 >
@@ -1028,12 +1058,44 @@ function issueToken(app: Application, token: AppToken) {
                 </template>
 
                 <template v-else>
+                    <div
+                        class="grid gap-2 rounded-md border border-primary/40 p-3"
+                    >
+                        <p class="font-medium">
+                            Lo más fácil: doble clic (hace todos los pasos,
+                            roles incluidos)
+                        </p>
+                        <ol
+                            class="list-decimal space-y-1 pl-5 text-sm text-muted-foreground"
+                        >
+                            <li>
+                                Descomprime el zip. Si escribiste la
+                                <strong class="text-foreground"
+                                    >Carpeta del sistema</strong
+                                >, en cualquier sitio; si no,
+                                <strong class="text-foreground"
+                                    >dentro de la carpeta del sistema</strong
+                                >
+                                (la que tiene <code>artisan</code>).
+                            </li>
+                            <li>
+                                Dale doble clic a
+                                <code>instalar.bat</code> (Windows) o
+                                <code>instalar.sh</code> (Linux).
+                            </li>
+                        </ol>
+                        <p class="text-xs text-muted-foreground">
+                            Se abre una ventana que encuentra el sistema, te
+                            pregunta si es el correcto (pulsa Enter) y lo
+                            conecta; aquí los pasos se marcan solos. Si no lo
+                            encuentra, pide que arrastres ahí la carpeta del
+                            sistema.
+                        </p>
+                    </div>
+
                     <div class="grid gap-2">
                         <div class="flex items-center justify-between">
-                            <p class="font-medium">
-                                Lo más fácil: el instalador (hace los pasos 1 a
-                                4, roles incluidos)
-                            </p>
+                            <p class="font-medium">O desde una terminal</p>
                             <Button
                                 size="sm"
                                 variant="outline"
@@ -1048,7 +1110,8 @@ function issueToken(app: Application, token: AppToken) {
                         <p class="text-xs text-muted-foreground">
                             Desde la raíz del sistema (donde está
                             <code>artisan</code>), con la ruta donde
-                            descomprimiste el zip. O a mano:
+                            descomprimiste el zip. Útil en un servidor por SSH.
+                            O a mano:
                         </p>
                     </div>
 

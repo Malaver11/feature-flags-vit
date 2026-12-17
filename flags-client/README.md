@@ -9,6 +9,9 @@ módulos (a partir de sus URL) y los flags que use.
 1. En el portal, un Admin o Developer entra en **Aplicaciones → Nueva aplicación** (primer token para
    **Desarrollo**, el valor por defecto) y pulsa **Descargar archivos de conexión**. El zip trae este
    paquete, `INSTALAR.md` y `flags.env` con el token y el modo de los módulos que se eligió al descargar (`FLAGS_MODULES_BY`).
+   **Lo más fácil:** descomprimirlo dentro de la carpeta del sistema y darle doble clic a `instalar.bat`
+   (Windows) o `instalar.sh` (Linux): `installer/instalar.php` busca el sistema solo y hace los pasos 2 a 4.
+   A mano, así:
 2. Desde la raíz del sistema, copiar la carpeta `flags-client` del zip **dentro de `packages/`**
    (tiene que quedar `packages/flags-client/composer.json`) e instalarlo:
    ```bash

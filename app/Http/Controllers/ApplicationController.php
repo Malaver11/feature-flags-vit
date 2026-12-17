@@ -224,7 +224,8 @@ class ApplicationController extends Controller
     /**
      * POST /applications/{application}/package
      * Zip con todo lo necesario para conectar el sistema, con la URL y el token ya puestos:
-     * - type=laravel: el paquete cliente, instalar.php, INSTALAR.md y flags.env.
+     * - type=laravel: el paquete cliente, instalar.php (con instalar.bat e instalar.sh para
+     *   abrirlo con doble clic), INSTALAR.md y flags.env.
      * - type=php (PHP sin framework): un solo flags.php, que se carga con una línea, e INSTALAR.md.
      *
      * El token lo envía el navegador (lo acaba de mostrar el diálogo): el portal no lo
@@ -239,6 +240,8 @@ class ApplicationController extends Controller
             'type' => ['nullable', Rule::in(['laravel', 'php'])],
             // Cómo se agrupan los módulos (ver flags-client/README.md). Cada tipo tiene los suyos.
             'by' => ['nullable', Rule::in(($request->input('type') === 'php') ? self::PHP_MODES : self::LARAVEL_MODES)],
+            // Carpeta del sistema en su máquina (opcional): el instalador va directo a ella.
+            'path' => ['nullable', 'string', 'max:500'],
         ]);
         $token = (string) $data['token'];
         $applicationToken = ApplicationToken::findByToken($token);
@@ -254,7 +257,7 @@ class ApplicationController extends Controller
         $url = $this->portalUrl($request);
         $files = ($data['type'] ?? 'laravel') === 'php'
             ? $this->standaloneClientFiles($source, $application, $environment, $token, $url, $data['by'] ?? 'pages')
-            : $this->laravelPackageFiles($source, $application, $environment, $token, $url, $data['by'] ?? 'url');
+            : $this->laravelPackageFiles($source, $application, $environment, $token, $url, $data['by'] ?? 'url', trim((string) ($data['path'] ?? '')));
 
         $zipPath = self::writeZip($files);
 
@@ -312,7 +315,7 @@ class ApplicationController extends Controller
     /**
      * @return array<string, string> ruta dentro del zip => contenido
      */
-    private function laravelPackageFiles(string $source, Application $application, Environment $environment, string $token, string $url, string $by): array
+    private function laravelPackageFiles(string $source, Application $application, Environment $environment, string $token, string $url, string $by, string $path = ''): array
     {
         $files = [];
         $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($source, RecursiveDirectoryIterator::SKIP_DOTS));
@@ -333,11 +336,27 @@ class ApplicationController extends Controller
         $installer = @file_get_contents($source.'/installer/instalar.php');
         abort_if($installer === false, 500, 'No se encuentra installer/instalar.php en la carpeta flags-client del portal.');
         $files['instalar.php'] = $installer;
+        // Para el instalador (no va al .env del sistema): con qué aplicación y ambiente se
+        // conecta, para la confirmación, y la carpeta del sistema si se indicó.
+        $files['instalar.json'] = json_encode([
+            'aplicacion' => $application->name,
+            'ambiente' => $environment->name,
+            'carpeta' => $path !== '' ? $path : null,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)."\n";
+        // Doble clic: instalar.bat (Windows, con saltos de línea de Windows) e instalar.sh (Linux).
+        foreach (['instalar.bat', 'instalar.sh'] as $launcher) {
+            $contents = @file_get_contents($source.'/installer/'.$launcher);
+            abort_if($contents === false, 500, "No se encuentra installer/{$launcher} en la carpeta flags-client del portal.");
+            $files[$launcher] = $launcher === 'instalar.bat'
+                ? str_replace("\n", "\r\n", str_replace("\r\n", "\n", $contents))
+                : $contents;
+        }
         $files['INSTALAR.md'] = view('applications.install', [
             'application' => $application,
             'environment' => $environment,
             'env' => $env,
             'by' => $by,
+            'path' => $path,
         ])->render();
 
         return $files;
@@ -409,6 +428,10 @@ class ApplicationController extends Controller
             abort_unless($zip->open($base, ZipArchive::OVERWRITE) === true, 500, 'No se pudo crear el zip en la carpeta temporal del servidor.');
             foreach ($files as $name => $contents) {
                 $zip->addFromString($name, $contents);
+                if (str_ends_with($name, '.sh')) {
+                    // Ejecutable al descomprimir (rwxr-xr-x): se abre con doble clic en Linux.
+                    $zip->setExternalAttributesName($name, ZipArchive::OPSYS_UNIX, 0100755 << 16);
+                }
             }
             $zip->close();
 
