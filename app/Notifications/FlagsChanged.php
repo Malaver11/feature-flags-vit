@@ -50,7 +50,8 @@ class FlagsChanged extends Notification
     }
 
     /**
-     * {enabled, percentage, roles, users} como "ON · 25 % · solo Vendedor · +2 usuarios" u "OFF".
+     * {enabled, percentage, roles, users, users_off} como "ON · 25 % · solo Vendedor · +2 usuarios
+     * · apagado para 1 usuario" u "OFF".
      *
      * @param  array<string, mixed>|null  $value
      * @param  array<string, string>  $roles
@@ -64,8 +65,10 @@ class FlagsChanged extends Notification
         $only = array_map(fn (string $role) => $roles[$role] ?? $role, $value['roles'] ?? []);
 
         $users = count($value['users'] ?? []);
+        $off = count($value['users_off'] ?? []);
 
         return "ON · {$value['percentage']} %".($only ? ' · solo '.implode(', ', $only) : '')
-            .($users ? ' · +'.$users.($users === 1 ? ' usuario' : ' usuarios') : '');
+            .($users ? ' · +'.$users.($users === 1 ? ' usuario' : ' usuarios') : '')
+            .($off ? ' · apagado para '.$off.($off === 1 ? ' usuario' : ' usuarios') : '');
     }
 }

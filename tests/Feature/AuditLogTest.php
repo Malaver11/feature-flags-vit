@@ -56,8 +56,8 @@ class AuditLogTest extends TestCase
         $log = AuditLog::latest('id')->first();
 
         $this->assertSame('applied', $log->result);
-        $this->assertSame(['enabled' => false, 'percentage' => 0, 'roles' => [], 'users' => []], $log->old_value);
-        $this->assertSame(['enabled' => true, 'percentage' => 10, 'roles' => [], 'users' => []], $log->new_value);
+        $this->assertSame(['enabled' => false, 'percentage' => 0, 'roles' => [], 'users' => [], 'users_off' => []], $log->old_value);
+        $this->assertSame(['enabled' => true, 'percentage' => 10, 'roles' => [], 'users' => [], 'users_off' => []], $log->new_value);
         $this->assertSame('Prueba en producción', $log->reason);
         $this->assertSame('10.0.0.5', $log->ip_address);
     }
@@ -73,7 +73,7 @@ class AuditLogTest extends TestCase
         $this->assertSame($before + 1, AuditLog::count());
         $log = AuditLog::latest('id')->first();
         $this->assertSame('denied', $log->result);
-        $this->assertSame(['enabled' => true, 'percentage' => 100, 'roles' => [], 'users' => []], $log->new_value);
+        $this->assertSame(['enabled' => true, 'percentage' => 100, 'roles' => [], 'users' => [], 'users_off' => []], $log->new_value);
 
         // El flag sigue apagado en producción.
         $this->assertDatabaseHas('environment_feature', [

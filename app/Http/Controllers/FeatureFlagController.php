@@ -133,6 +133,12 @@ class FeatureFlagController extends Controller
                         fn (string $value) => $userLabels[$state->environment_id][$value] ?? $value,
                         $state->users ?? [],
                     ),
+                    // Usuarios concretos a los que se les apaga (mandan sobre rol y porcentaje).
+                    'users_off' => $state->users_off ?? [],
+                    'users_off_labels' => array_map(
+                        fn (string $value) => $userLabels[$state->environment_id][$value] ?? $value,
+                        $state->users_off ?? [],
+                    ),
                     // Fase 2: le decimos al frontend si puede editar esta celda,
                     // para deshabilitar los controles. Ojo: esto es solo para la UI;
                     // la seguridad REAL está en update(), que vuelve a verificar.
@@ -377,6 +383,7 @@ class FeatureFlagController extends Controller
                 'percentage' => $state->percentage,
                 'roles' => $state->roles ?? [],
                 'users' => $state->users ?? [],
+                'users_off' => $state->users_off ?? [],
                 'version' => $state->version,
             ],
         ]);
@@ -494,6 +501,9 @@ class FeatureFlagController extends Controller
                     'users' => rescue(fn () => EnvironmentFeature::usersFromForm(
                         Str::limit((string) $request->input('users'), 5000, ''),
                     ), [], report: false),
+                    'users_off' => rescue(fn () => EnvironmentFeature::usersFromForm(
+                        Str::limit((string) $request->input('users_off'), 5000, ''),
+                    ), [], report: false),
                 ],
                 reason: Str::limit((string) $request->input('reason'), 500) ?: null,
             );
@@ -515,6 +525,8 @@ class FeatureFlagController extends Controller
             'roles_mode' => ['nullable', Rule::in(['all', 'only', 'except'])],
             // Usuarios concretos (ID o email) separados por comas o líneas; vacío = nadie.
             'users' => ['nullable', 'string', 'max:5000'],
+            // Usuarios concretos a los que se les apaga, igual que "users".
+            'users_off' => ['nullable', 'string', 'max:5000'],
             // Fase 3: el motivo es obligatorio.
             'reason' => ['required', 'string', 'min:5', 'max:500'],
             // Fase 4: la versión que el usuario tenía al abrir el formulario.
@@ -529,7 +541,7 @@ class FeatureFlagController extends Controller
             'enabled' => (bool) $data['enabled'],
             'percentage' => (int) $data['percentage'],
             'roles' => $application->rolesFromForm($data['roles'] ?? [], $data['roles_mode'] ?? 'only'),
-            'users' => EnvironmentFeature::usersFromForm($data['users'] ?? null),
+            ...EnvironmentFeature::userListsFromForm($data),
         ];
 
         // Si no cambió nada, no ensuciamos el historial.
@@ -561,6 +573,7 @@ class FeatureFlagController extends Controller
                     // UPDATE directo: aquí no actúa el cast "array" del modelo.
                     'roles' => json_encode($newValue['roles']),
                     'users' => json_encode($newValue['users']),
+                    'users_off' => json_encode($newValue['users_off']),
                     'version' => DB::raw('version + 1'),
                     'locked_by' => null,
                     'locked_until' => null,
@@ -907,7 +920,9 @@ class FeatureFlagController extends Controller
      */
     private function userLabels(Application $application, Collection $features): array
     {
-        $values = $features->flatMap(fn (Feature $feature) => $feature->states->flatMap(fn (EnvironmentFeature $state) => $state->users ?? []))
+        $values = $features->flatMap(fn (Feature $feature) => $feature->states->flatMap(
+            fn (EnvironmentFeature $state) => [...($state->users ?? []), ...($state->users_off ?? [])],
+        ))
             ->unique()->values()->all();
 
         if ($values === []) {
@@ -965,6 +980,7 @@ class FeatureFlagController extends Controller
                     'percentage' => $state->percentage,
                     'roles' => $state->roles ?? [],
                     'users' => $state->users ?? [],
+                    'users_off' => $state->users_off ?? [],
                 ],
             ]),
             'can_restore' => $user->can('manage', $feature),

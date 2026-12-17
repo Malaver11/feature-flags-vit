@@ -68,6 +68,7 @@ class BoardMoveController extends Controller
             'roles.*' => ['string', Rule::in(array_keys($application->roles()))],
             'roles_mode' => ['nullable', Rule::in(['all', 'only', 'except'])],
             'users' => ['nullable', 'string', 'max:5000'],
+            'users_off' => ['nullable', 'string', 'max:5000'],
         ], $this->reasonMessages());
 
         DB::transaction(function () use ($changeRequest, $data, $single, $application) {
@@ -83,7 +84,7 @@ class BoardMoveController extends Controller
                     'enabled' => (bool) $data['enabled'],
                     'percentage' => (int) $data['percentage'],
                     'roles' => $application->rolesFromForm($data['roles'] ?? [], $data['roles_mode'] ?? 'only'),
-                    'users' => EnvironmentFeature::usersFromForm($data['users'] ?? null),
+                    ...EnvironmentFeature::userListsFromForm($data),
                 ];
                 if ($newValue === $current) {
                     throw ValidationException::withMessages(['enabled' => 'Así ya está el flag: no habría nada que aprobar.']);
@@ -478,7 +479,7 @@ class BoardMoveController extends Controller
      * La fila del flag y el valor al que se vuelve con un registro del historial (su
      * "antes"): deshacer si es un cambio, rehacer si es una reversión.
      *
-     * @return array{0: EnvironmentFeature, 1: array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}}
+     * @return array{0: EnvironmentFeature, 1: array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}}
      */
     private function historyTarget(AuditLog $auditLog): array
     {
@@ -516,7 +517,7 @@ class BoardMoveController extends Controller
      * Un programado solo enciende, apaga o cambia el porcentaje: el valor de destino
      * tiene que tener los mismos roles y usuarios que ahora, y no estar archivado.
      *
-     * @param  array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}  $target
+     * @param  array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}  $target
      */
     private function ensureSchedulable(EnvironmentFeature $state, array $target, string $field): void
     {
@@ -530,7 +531,7 @@ class BoardMoveController extends Controller
      * enciende, apaga o cambia el porcentaje (ver ScheduledChange::targetValue()). Lo usa
      * también BoardController para no ofrecer lo que luego se rechazaría.
      *
-     * @param  array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}  $target
+     * @param  array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}  $target
      */
     public static function scheduleProblem(EnvironmentFeature $state, array $target): ?string
     {
@@ -539,7 +540,7 @@ class BoardMoveController extends Controller
         if ($state->feature->isArchived()) {
             return "\"{$state->feature->name}\" está archivado: restáuralo para cambiarlo.";
         }
-        if ($target['roles'] !== $current['roles'] || $target['users'] !== $current['users']) {
+        if ($target['roles'] !== $current['roles'] || $target['users'] !== $current['users'] || $target['users_off'] !== $current['users_off']) {
             return "\"{$state->feature->name}\" cambia roles o usuarios: eso no se puede programar, "
                 .'solo encender, apagar o el porcentaje. Apruébalo o cámbialo directamente.';
         }

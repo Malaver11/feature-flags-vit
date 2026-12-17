@@ -42,6 +42,7 @@ type FlagValue = {
     percentage: number;
     roles?: string[];
     users?: string[]; // usuarios concretos (no lo traen los registros antiguos)
+    users_off?: string[]; // usuarios concretos a los que se les apaga
 } | null;
 type Card = {
     id: string;
@@ -220,6 +221,17 @@ function usersText(users: string[] | undefined): string {
         : ` · +${users.length} usuarios`;
 }
 
+// Usuarios concretos apagados: igual, "apagado para 7, dani@…" o cuántos.
+function usersOffText(users: string[] | undefined): string {
+    if (!users?.length) {
+        return '';
+    }
+
+    return users.length <= 3
+        ? ` · apagado para ${users.join(', ')}`
+        : ` · apagado para ${users.length} usuarios`;
+}
+
 // Muestra {enabled, percentage, roles} como texto corto.
 function formatValue(
     value: FlagValue,
@@ -230,7 +242,7 @@ function formatValue(
     }
 
     if (!value.enabled) {
-        return 'OFF' + usersText(value.users);
+        return 'OFF' + usersText(value.users) + usersOffText(value.users_off);
     }
 
     const roles = (value.roles ?? [])
@@ -240,7 +252,8 @@ function formatValue(
     return (
         `ON · ${value.percentage}%` +
         (roles ? ` · solo ${roles}` : '') +
-        usersText(value.users)
+        usersText(value.users) +
+        usersOffText(value.users_off)
     );
 }
 
@@ -594,6 +607,7 @@ const editForm = useForm({
     roles_mode: 'all' as RoleMode,
     roles: [] as string[],
     users: '',
+    users_off: '',
     run_at: '',
     reason: '',
 });
@@ -616,6 +630,7 @@ function openEdit(card: Card, from: ColumnKey) {
     editForm.clearErrors();
     editForm.reason = card.reason ?? '';
     editForm.users = '';
+    editForm.users_off = '';
     editForm.roles = [];
     editForm.roles_mode = 'all';
     editForm.run_at = '';
@@ -631,6 +646,7 @@ function openEdit(card: Card, from: ColumnKey) {
         editForm.roles = [...(value?.roles ?? [])];
         editForm.roles_mode = editForm.roles.length ? 'only' : 'all';
         editForm.users = (value?.users ?? []).join('\n');
+        editForm.users_off = (value?.users_off ?? []).join('\n');
     }
 
     editing.value = { card, from };
@@ -678,6 +694,7 @@ function submitEdit() {
                       roles: data.roles,
                       roles_mode: data.roles_mode,
                       users: data.users,
+                      users_off: data.users_off,
                       reason: data.reason,
                   }
                 : { reason: data.reason },
@@ -724,6 +741,7 @@ const createForm = useForm({
     roles_mode: 'all' as RoleMode,
     roles: [] as string[],
     users: '',
+    users_off: '',
     run_at: '',
     reason: '',
 });
@@ -826,6 +844,7 @@ watch(createCurrent, (current) => {
     createForm.roles = [...(current.roles ?? [])];
     createForm.roles_mode = createForm.roles.length ? 'only' : 'all';
     createForm.users = (current.users ?? []).join('\n');
+    createForm.users_off = (current.users_off ?? []).join('\n');
 
     if (creating.value === 'schedule') {
         createForm.percentage = '';
@@ -973,6 +992,7 @@ function submitCreate() {
             roles: data.roles,
             roles_mode: data.roles_mode,
             users: data.users,
+            users_off: data.users_off,
             reason: data.reason,
         }))
         .post(ChangeRequestController.store.url(route), options);
@@ -1575,7 +1595,7 @@ const selectClass =
                         />
                         <div class="grid gap-2">
                             <Label for="e-users">
-                                Usuarios concretos (opcional)
+                                Encendido para estos usuarios (opcional)
                             </Label>
                             <textarea
                                 id="e-users"
@@ -1585,6 +1605,18 @@ const selectClass =
                                 placeholder="Uno por línea o separados por comas"
                             />
                             <InputError :message="editForm.errors.users" />
+                        </div>
+                        <div class="grid gap-2">
+                            <Label for="e-users-off">
+                                Apagado para estos usuarios (opcional)
+                            </Label>
+                            <textarea
+                                id="e-users-off"
+                                v-model="editForm.users_off"
+                                rows="2"
+                                class="rounded-md border bg-transparent px-2 py-1 text-sm shadow-xs dark:bg-input/30"
+                                placeholder="No lo reciben aunque su rol sí. Uno por línea"
+                            />
                         </div>
                     </template>
                 </template>
@@ -1875,7 +1907,7 @@ const selectClass =
                                 />
                                 <div class="grid gap-2">
                                     <Label for="c-users">
-                                        Usuarios concretos (opcional)
+                                        Encendido para estos usuarios (opcional)
                                     </Label>
                                     <textarea
                                         id="c-users"
@@ -1886,6 +1918,18 @@ const selectClass =
                                     />
                                     <InputError
                                         :message="createForm.errors.users"
+                                    />
+                                </div>
+                                <div class="grid gap-2">
+                                    <Label for="c-users-off">
+                                        Apagado para estos usuarios (opcional)
+                                    </Label>
+                                    <textarea
+                                        id="c-users-off"
+                                        v-model="createForm.users_off"
+                                        rows="2"
+                                        class="rounded-md border bg-transparent px-2 py-1 text-sm shadow-xs dark:bg-input/30"
+                                        placeholder="No lo reciben aunque su rol sí. Uno por línea"
                                     />
                                 </div>
                             </template>

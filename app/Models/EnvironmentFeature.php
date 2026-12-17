@@ -22,6 +22,7 @@ use Illuminate\Validation\ValidationException;
  * @property int $percentage
  * @property list<string>|null $roles
  * @property list<string>|null $users
+ * @property list<string>|null $users_off
  * @property int|null $locked_by
  * @property Carbon|null $locked_until
  * @property int $version
@@ -41,7 +42,7 @@ class EnvironmentFeature extends Pivot
 
     // locked_by, locked_until y version NO son fillable: solo se cambian con
     // los UPDATE atómicos de abajo, nunca desde datos de un formulario.
-    protected $fillable = ['environment_id', 'feature_id', 'enabled', 'percentage', 'roles', 'users'];
+    protected $fillable = ['environment_id', 'feature_id', 'enabled', 'percentage', 'roles', 'users', 'users_off'];
 
     protected function casts(): array
     {
@@ -50,6 +51,7 @@ class EnvironmentFeature extends Pivot
             'percentage' => 'integer',
             'roles' => 'array', // ["admin", "seller"]; null o [] = todos los roles
             'users' => 'array', // ["2", "beto@example.com"]; null o [] = nadie en especial
+            'users_off' => 'array', // ["3"]: a estos se les apaga; null o [] = a nadie
             'locked_by' => 'integer',
             'locked_until' => 'datetime',
             'version' => 'integer',
@@ -93,7 +95,7 @@ class EnvironmentFeature extends Pivot
     /**
      * "Foto" del estado actual, la que se guarda en el historial.
      *
-     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}
+     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}
      */
     public function snapshot(Application $application): array
     {
@@ -102,6 +104,7 @@ class EnvironmentFeature extends Pivot
             'percentage' => $this->percentage,
             'roles' => $this->roles ?? [],
             'users' => $this->users ?? [],
+            'users_off' => $this->users_off ?? [],
         ], $application);
     }
 
@@ -111,7 +114,7 @@ class EnvironmentFeature extends Pivot
      * existir los roles o los usuarios no los traen: cuentan como vacíos.
      *
      * @param  array<string, mixed>  $value
-     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}
+     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}
      */
     public static function normalizeValue(array $value, Application $application): array
     {
@@ -120,6 +123,7 @@ class EnvironmentFeature extends Pivot
             'percentage' => (int) ($value['percentage'] ?? 0),
             'roles' => $application->normalizeRoles((array) ($value['roles'] ?? [])),
             'users' => self::normalizeUsers((array) ($value['users'] ?? [])),
+            'users_off' => self::normalizeUsers((array) ($value['users_off'] ?? [])),
         ];
     }
 
@@ -158,22 +162,46 @@ class EnvironmentFeature extends Pivot
      *
      * @throws ValidationException
      */
-    public static function usersFromForm(?string $text): array
+    public static function usersFromForm(?string $text, string $field = 'users'): array
     {
         $users = self::normalizeUsers(preg_split('/[\s,;]+/', (string) $text) ?: []);
 
         if (count($users) > self::MAX_USERS) {
             throw ValidationException::withMessages([
-                'users' => 'Como mucho '.self::MAX_USERS.' usuarios por ambiente (hay '.count($users).').',
+                $field => 'Como mucho '.self::MAX_USERS.' usuarios por ambiente (hay '.count($users).').',
             ]);
         }
 
         $tooLong = array_filter($users, fn (string $user) => mb_strlen($user) > 100);
         if ($tooLong !== []) {
-            throw ValidationException::withMessages(['users' => 'Cada usuario puede tener como mucho 100 caracteres.']);
+            throw ValidationException::withMessages([$field => 'Cada usuario puede tener como mucho 100 caracteres.']);
         }
 
         return $users;
+    }
+
+    /**
+     * El interruptor por usuario del formulario: "users" (encendido para ellos) y
+     * "users_off" (apagado para ellos), cada uno como texto. Alguien no puede estar
+     * en las dos a la vez.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{users: list<string>, users_off: list<string>}
+     *
+     * @throws ValidationException
+     */
+    public static function userListsFromForm(array $data): array
+    {
+        $on = self::usersFromForm(isset($data['users']) ? (string) $data['users'] : null);
+        $off = self::usersFromForm(isset($data['users_off']) ? (string) $data['users_off'] : null, 'users');
+
+        if ($both = array_values(array_intersect($on, $off))) {
+            throw ValidationException::withMessages([
+                'users' => 'Un usuario no puede estar encendido y apagado a la vez: '.implode(', ', $both).'.',
+            ]);
+        }
+
+        return ['users' => $on, 'users_off' => $off];
     }
 
     /**

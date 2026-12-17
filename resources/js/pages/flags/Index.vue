@@ -19,6 +19,7 @@ import {
     Send,
     Trash2,
     UserCheck,
+    UserX,
     UserLock,
     Users,
     X,
@@ -81,6 +82,8 @@ type FlagState = {
     roles: string[]; // roles de la tienda; [] = todos
     users: string[]; // usuarios concretos (ID o email) que lo reciben siempre
     user_labels: string[]; // los mismos, legibles: "Beto (Vendedor)"
+    users_off: string[]; // usuarios concretos a los que se les apaga (mandan sobre todo)
+    users_off_labels: string[]; // los mismos, legibles
     can_edit: boolean; // Fase 2: lo calcula la Policy en PHP
     can_propose: boolean; // sin permiso de editar, puede proponer (Developer en producción)
     pending_proposals: number; // propuestas esperando aprobación
@@ -128,6 +131,7 @@ type ArchivedFlag = {
             percentage: number;
             roles: string[];
             users: string[];
+            users_off: string[];
         }
     >;
     can_restore: boolean;
@@ -416,6 +420,9 @@ function overviewState(
     if (state.users.length) {
         limits.push(`+ ${state.users.length} usuario(s)`);
     }
+    if (state.users_off.length) {
+        limits.push(`menos para ${state.users_off.length} usuario(s)`);
+    }
 
     return limits.length
         ? { on: true, tone: 'partial', label: `Encendido ${limits.join(', ')}` }
@@ -585,7 +592,8 @@ const form = useForm({
     percentage: 0,
     roles_mode: 'all' as RoleMode, // ver RoleScope.vue
     roles: [] as string[],
-    users: '', // ver UserList.vue
+    users: '', // ver UserList.vue: encendido para estos usuarios
+    users_off: '', // y apagado para estos
     reason: '', // Fase 3: motivo obligatorio
     version: 0, // Fase 4: versión que vimos al abrir
 });
@@ -623,6 +631,7 @@ type LockResponse = {
         percentage: number;
         roles: string[];
         users: string[];
+        users_off: string[];
         version: number;
     };
 };
@@ -663,6 +672,7 @@ async function openEditor(flag: Flag, env: EnvironmentData) {
             percentage: data.state.percentage,
             ...roleScope(data.state.roles),
             users: data.state.users.join('\n'),
+            users_off: data.state.users_off.join('\n'),
             reason: '',
             version: data.state.version,
         });
@@ -970,15 +980,24 @@ function saveDelete() {
 // Resumen de un estado para la lista de archivados: "ON · 100%" / "OFF".
 function stateLabel(
     state:
-        { enabled: boolean; percentage: number; users: string[] } | undefined,
+        | {
+              enabled: boolean;
+              percentage: number;
+              users: string[];
+              users_off?: string[];
+          }
+        | undefined,
 ): string {
     if (!state?.enabled) {
         return 'OFF';
     }
 
+    const off = state.users_off?.length ?? 0;
+
     return (
         `ON · ${state.percentage}%` +
-        (state.users.length ? ` · ${usersLabel(state.users)}` : '')
+        (state.users.length ? ` · ${usersLabel(state.users)}` : '') +
+        (off ? ` · apagado para ${off} usuario(s)` : '')
     );
 }
 
@@ -993,6 +1012,7 @@ const proposeForm = useForm({
     roles_mode: 'all' as RoleMode,
     roles: [] as string[],
     users: '',
+    users_off: '',
     reason: '',
 });
 
@@ -1003,6 +1023,7 @@ function openPropose(flag: Flag, env: EnvironmentData) {
         percentage: state.percentage,
         ...roleScope(state.roles),
         users: state.users.join('\n'),
+        users_off: state.users_off.join('\n'),
         reason: '',
     });
     proposeForm.reset();
@@ -2074,6 +2095,36 @@ function saveMany() {
                                     }}
                                 </p>
 
+                                <!-- Usuarios concretos apagados: no lo reciben aunque su rol sí -->
+                                <p
+                                    v-if="
+                                        flag.states[env.key]?.users_off.length
+                                    "
+                                    class="flex items-center gap-1 text-xs"
+                                    :class="
+                                        flag.states[env.key].enabled
+                                            ? 'text-amber-600 dark:text-amber-400'
+                                            : 'text-muted-foreground'
+                                    "
+                                    :title="
+                                        'Apagado para ' +
+                                        flag.states[
+                                            env.key
+                                        ].users_off_labels.join(', ')
+                                    "
+                                >
+                                    <UserX class="size-3 shrink-0" />
+                                    Apagado para
+                                    {{
+                                        flag.states[env.key].users_off.length <=
+                                        2
+                                            ? flag.states[
+                                                  env.key
+                                              ].users_off_labels.join(', ')
+                                            : `${flag.states[env.key].users_off.length} usuarios`
+                                    }}
+                                </p>
+
                                 <!-- Fase 4: alguien más lo tiene reservado -->
                                 <p
                                     v-if="lockedByOther(flag.states[env.key])"
@@ -2379,6 +2430,7 @@ function saveMany() {
 
                 <UserList
                     v-model="form.users"
+                    v-model:off="form.users_off"
                     :app-name="application?.name ?? ''"
                     id-prefix="edit"
                     :search-url="usersUrl(editing.flag, editing.env)"
@@ -2939,6 +2991,7 @@ function saveMany() {
 
                 <UserList
                     v-model="proposeForm.users"
+                    v-model:off="proposeForm.users_off"
                     :app-name="application?.name ?? ''"
                     id-prefix="propose"
                     :search-url="usersUrl(proposing.flag, proposing.env)"

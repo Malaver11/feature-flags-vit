@@ -16,8 +16,9 @@ use Tests\Concerns\EditsFlags;
 use Tests\TestCase;
 
 /**
- * Usuarios concretos (beta testers): por flag y ambiente, una lista de IDs o emails
- * que reciben el flag siempre que esté activo, sin importar el porcentaje ni el rol.
+ * Usuarios concretos: por flag y ambiente, una lista de IDs o emails que reciben el flag
+ * siempre que esté activo, sin importar el porcentaje ni el rol ("users"), y otra de los
+ * que no lo reciben nunca ("users_off", el interruptor por usuario en Apagado).
  *
  * En el seeder, dark-mode está en Pruebas al 50 % y ai-search solo en Desarrollo.
  *
@@ -187,6 +188,67 @@ class FlagUsersTest extends TestCase
         $this->actingAs($release)->post("/approvals/{$proposal->id}/approve")->assertSessionHasNoErrors();
 
         $this->assertSame(['ana@example.com'], $this->state('new-checkout', 'production')->users);
+    }
+
+    public function test_users_turned_off_do_not_get_it_whatever_their_role_or_percentage(): void
+    {
+        $this->editFlag($this->admin(), 'dark-mode', 'staging', [
+            'enabled' => true, 'percentage' => 100, 'roles' => [],
+            'users_off' => '7, Dani@Example.com', 'reason' => 'Apagado para Dani y el 7',
+        ])->assertSessionHasNoErrors();
+
+        $this->assertSame(['7', 'dani@example.com'], $this->state('dark-mode', 'staging')->users_off);
+
+        $this->assertFalse($this->receives('dark-mode', 'staging', '7', role: 'admin'));
+        $this->assertFalse($this->receives('dark-mode', 'staging', '4', 'DANI@example.com', 'admin')); // por email
+        $this->assertTrue($this->receives('dark-mode', 'staging', '8', role: 'admin')); // los demás siguen
+    }
+
+    public function test_a_user_cannot_be_on_and_off_at_the_same_time(): void
+    {
+        $this->editFlag($this->admin(), 'dark-mode', 'staging', [
+            'enabled' => true, 'percentage' => 50, 'roles' => [],
+            'users' => '7, 8', 'users_off' => '8', 'reason' => 'Lista contradictoria',
+        ])->assertSessionHasErrors(['users' => 'Un usuario no puede estar encendido y apagado a la vez: 8.']);
+
+        $this->assertSame([], $this->state('dark-mode', 'staging')->users_off ?? []);
+    }
+
+    public function test_turning_off_for_a_user_is_saved_in_the_history_and_can_be_proposed(): void
+    {
+        $this->editFlag($this->admin(), 'dark-mode', 'staging', [
+            'enabled' => true, 'percentage' => 50, 'roles' => [], 'users_off' => '3', 'reason' => 'Apagado para el 3',
+        ])->assertSessionHasNoErrors();
+
+        $log = AuditLog::latest('id')->first();
+        $this->assertSame([], $log->old_value['users_off']);
+        $this->assertSame(['3'], $log->new_value['users_off']);
+
+        $developer = User::where('email', 'developer@example.com')->firstOrFail();
+        $this->actingAs($developer)->post('/flags/tienda/new-checkout/production/propose', [
+            'enabled' => true, 'percentage' => 100, 'roles' => [], 'users_off' => 'dani@example.com',
+            'reason' => 'Todos menos Dani',
+        ])->assertSessionHasNoErrors();
+
+        $release = User::where('email', 'release@example.com')->firstOrFail();
+        $proposal = ChangeRequest::latest('id')->firstOrFail();
+        $this->actingAs($release)->post("/approvals/{$proposal->id}/approve")->assertSessionHasNoErrors();
+
+        $this->assertSame(['dani@example.com'], $this->state('new-checkout', 'production')->users_off);
+        $this->assertFalse($this->receives('new-checkout', 'production', '4', 'dani@example.com'));
+    }
+
+    public function test_promoting_keeps_each_environment_list_of_users_turned_off(): void
+    {
+        $this->editFlag($this->admin(), 'dark-mode', 'staging', [
+            'enabled' => true, 'percentage' => 50, 'roles' => [], 'users_off' => '7', 'reason' => 'Sin el 7 en pruebas',
+        ])->assertSessionHasNoErrors();
+
+        $this->actingAs($this->admin())->post('/promote/tienda/development/staging', [
+            'features' => ['dark-mode'], 'reason' => 'Listo para pruebas',
+        ])->assertSessionHasNoErrors();
+
+        $this->assertSame(['7'], $this->state('dark-mode', 'staging')->users_off);
     }
 
     /** Consulta como lo hace el paquete, con nombre y email. */

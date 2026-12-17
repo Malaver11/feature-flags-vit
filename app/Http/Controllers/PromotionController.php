@@ -187,14 +187,14 @@ class PromotionController extends Controller
     }
 
     /**
-     * Lo que queda en el destino al copiar: el valor del origen con la lista de
-     * usuarios del destino (cada ambiente tiene la suya).
+     * Lo que queda en el destino al copiar: el valor del origen con las listas de
+     * usuarios del destino, encendidos y apagados (cada ambiente tiene las suyas).
      *
-     * @param  array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}  $target
-     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}
+     * @param  array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}  $target
+     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}
      */
     private static function copied(EnvironmentFeature $source, array $target, Application $application): array
     {
-        return [...$source->snapshot($application), 'users' => $target['users']];
+        return [...$source->snapshot($application), 'users' => $target['users'], 'users_off' => $target['users_off']];
     }
 }

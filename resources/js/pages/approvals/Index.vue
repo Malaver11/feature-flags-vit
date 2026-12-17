@@ -24,6 +24,7 @@ type FlagValue = {
     percentage: number;
     roles: string[];
     users?: string[]; // usuarios concretos
+    users_off?: string[]; // usuarios concretos a los que se les apaga
 };
 type Item = {
     feature: string;
@@ -80,12 +81,23 @@ function usersText(users: string[] | undefined): string {
         : ` · +${users.length} usuarios`;
 }
 
+// Usuarios concretos apagados: igual, "apagado para 7, dani@…" o cuántos.
+function usersOffText(users: string[] | undefined): string {
+    if (!users?.length) {
+        return '';
+    }
+
+    return users.length <= 3
+        ? ` · apagado para ${users.join(', ')}`
+        : ` · apagado para ${users.length} usuarios`;
+}
+
 function formatValue(
     value: FlagValue,
     roleLabels: Record<string, string>,
 ): string {
     if (!value.enabled) {
-        return 'OFF' + usersText(value.users);
+        return 'OFF' + usersText(value.users) + usersOffText(value.users_off);
     }
 
     const roles = value.roles
@@ -95,7 +107,8 @@ function formatValue(
     return (
         `ON · ${value.percentage}%` +
         (roles ? ` · solo ${roles}` : '') +
-        usersText(value.users)
+        usersText(value.users) +
+        usersOffText(value.users_off)
     );
 }
 

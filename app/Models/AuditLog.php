@@ -150,7 +150,7 @@ class AuditLog extends Model
      * no se puede: intentos rechazados, flags archivados o eliminados y de aplicaciones
      * eliminadas. Lo usan el Historial y el Tablero. Necesita cargado feature.application.
      *
-     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}|null
+     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}|null
      */
     public function revertTarget(): ?array
     {

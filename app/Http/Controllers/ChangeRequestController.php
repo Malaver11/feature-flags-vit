@@ -104,7 +104,8 @@ class ChangeRequestController extends Controller
             'roles' => ['nullable', 'array'],
             'roles.*' => ['string', Rule::in(array_keys($application->roles()))],
             'roles_mode' => ['nullable', Rule::in(['all', 'only', 'except'])], // ver Application::rolesFromForm()
-            'users' => ['nullable', 'string', 'max:5000'], // usuarios concretos, ver EnvironmentFeature::usersFromForm()
+            'users' => ['nullable', 'string', 'max:5000'], // usuarios concretos, ver EnvironmentFeature::userListsFromForm()
+            'users_off' => ['nullable', 'string', 'max:5000'],
             'reason' => ['required', 'string', 'min:5', 'max:500'],
         ], [
             'reason.required' => 'Debes indicar el motivo del cambio.',
@@ -115,7 +116,7 @@ class ChangeRequestController extends Controller
             'enabled' => (bool) $data['enabled'],
             'percentage' => (int) $data['percentage'],
             'roles' => $application->rolesFromForm($data['roles'] ?? [], $data['roles_mode'] ?? 'only'),
-            'users' => EnvironmentFeature::usersFromForm($data['users'] ?? null),
+            ...EnvironmentFeature::userListsFromForm($data),
         ];
 
         if ($newValue === $state->snapshot($application)) {

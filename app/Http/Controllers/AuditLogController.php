@@ -186,7 +186,7 @@ class AuditLogController extends Controller
      * El estado al que se vuelve (el "antes" del registro), o null si no se puede:
      * intentos rechazados, flags archivados o eliminados y de aplicaciones eliminadas.
      *
-     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}|null
+     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}|null
      */
     private function revertTarget(AuditLog $log): ?array
     {
@@ -198,7 +198,7 @@ class AuditLogController extends Controller
      * para poder compararlos.
      *
      * @param  array<string, mixed>|null  $value
-     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}|null
+     * @return array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}|null
      */
     private function flagValue(?array $value, Application $application): ?array
     {

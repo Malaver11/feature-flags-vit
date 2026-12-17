@@ -25,8 +25,10 @@ class FlagEvaluator
      * Un flag limitado a ciertos roles queda apagado para los demás,
      * y también si la aplicación no envía rol.
      *
-     * Los usuarios de la lista del flag (por ID o email) lo reciben siempre que esté
-     * activo, sin importar el porcentaje ni el rol: activo al 0 % + lista = solo ellos.
+     * Interruptor por usuario (por ID o email):
+     *  - los de "users_off" NO lo reciben nunca: mandan sobre todo lo demás;
+     *  - los de "users" lo reciben siempre que esté activo, sin importar el porcentaje
+     *    ni el rol: activo al 0 % + lista = solo ellos.
      *
      * @return array<string, bool>
      */
@@ -36,10 +38,12 @@ class FlagEvaluator
 
         $result = [];
         foreach ($config as $key => $state) {
-            $result[$key] = $state['enabled'] && (
-                $this->isListed($state['users'] ?? [], $userId, $email) // ?? []: caché guardada antes de existir la lista
-                || ($this->allowsRole($state['roles'] ?? [], $role) && $this->inRollout($key, $userId, $state['percentage']))
-            );
+            $result[$key] = $state['enabled']
+                && ! $this->isListed($state['users_off'] ?? [], $userId, $email)
+                && (
+                    $this->isListed($state['users'] ?? [], $userId, $email) // ?? []: caché guardada antes de existir la lista
+                    || ($this->allowsRole($state['roles'] ?? [], $role) && $this->inRollout($key, $userId, $state['percentage']))
+                );
         }
 
         // Submódulos: el padre manda. Si el módulo está apagado (para este usuario),
@@ -105,12 +109,12 @@ class FlagEvaluator
     }
 
     /**
-     * Configuración de una aplicación en un ambiente: ['new-checkout' => ['enabled' => true, 'percentage' => 25, 'roles' => [], 'users' => [], 'parent' => null], ...]
+     * Configuración de una aplicación en un ambiente: ['new-checkout' => ['enabled' => true, 'percentage' => 25, 'roles' => [], 'users' => [], 'users_off' => [], 'parent' => null], ...]
      * Los flags archivados siguen (con el valor que tenían); los eliminados no.
      *
-     * roles, users y parent pueden faltar en una caché guardada antes de que existieran.
+     * roles, users, users_off y parent pueden faltar en una caché guardada antes de que existieran.
      *
-     * @return array<string, array{enabled: bool, percentage: int, roles?: list<string>, users?: list<string>, parent?: string|null}>
+     * @return array<string, array{enabled: bool, percentage: int, roles?: list<string>, users?: list<string>, users_off?: list<string>, parent?: string|null}>
      *
      * Cache::remember: si la clave existe en caché la devuelve; si no, ejecuta
      * la función (consulta a la BD), guarda el resultado y lo devuelve.
@@ -132,6 +136,7 @@ class FlagEvaluator
                         'percentage' => $state->percentage,
                         'roles' => $state->roles ?? [],
                         'users' => $state->users ?? [],
+                        'users_off' => $state->users_off ?? [],
                         'parent' => $state->feature->parent_key,
                     ],
                 ])

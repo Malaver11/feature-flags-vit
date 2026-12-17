@@ -24,7 +24,7 @@ class FlagChanger
     /**
      * $target calcula el estado nuevo a partir del actual (leído ya bloqueado).
      *
-     * @param  callable(array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}): array<string, mixed>  $target
+     * @param  callable(array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}): array<string, mixed>  $target
      * @return AuditLog|null la entrada del historial, o null si ya estaba así
      *
      * @throws RuntimeException si otra persona tiene la fila reservada (la está editando) o el flag está archivado
@@ -64,6 +64,7 @@ class FlagChanger
                 // UPDATE directo: aquí no actúa el cast "array" del modelo.
                 'roles' => json_encode($newValue['roles']),
                 'users' => json_encode($newValue['users']),
+                'users_off' => json_encode($newValue['users_off']),
                 'version' => DB::raw('version + 1'),
                 'locked_by' => null,
                 'locked_until' => null,

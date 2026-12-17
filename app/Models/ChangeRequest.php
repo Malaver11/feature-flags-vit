@@ -58,7 +58,7 @@ class ChangeRequest extends Model
     /**
      * Crea la propuesta con sus flags. $changes: [[EnvironmentFeature, valor nuevo], ...]
      *
-     * @param  array<int, array{0: EnvironmentFeature, 1: array{enabled: bool, percentage: int, roles: list<string>, users: list<string>}}>  $changes
+     * @param  array<int, array{0: EnvironmentFeature, 1: array{enabled: bool, percentage: int, roles: list<string>, users: list<string>, users_off: list<string>}}>  $changes
      */
     public static function propose(User $user, string $ip, Application $application, Environment $environment, string $reason, array $changes, ?Environment $source = null): self
     {
